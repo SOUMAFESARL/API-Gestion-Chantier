@@ -125,15 +125,20 @@ jobs:
               exit 1
             fi
           done
-          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
-          [[ "$SSH_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]
-          [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT > 0 && 10#$SSH_PORT < 65536 ))
-          [[ "$SSH_SERVER_DIR" =~ ^/[a-zA-Z0-9_./-]+/$ && "$SSH_SERVER_DIR" != / ]]
-          [[ "$SSH_PYTHON" =~ ^/[a-zA-Z0-9_./-]+/bin/python[0-9.]*$ ]]
-          for value in "$SSH_SERVER_DIR" "$SSH_PYTHON"; do
-            [[ "$value" != *'/../'* && "$value" != *'/./'* && "$value" != *'//'* ]]
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || fail 'SSH_HOST invalide : utiliser une IP ou un nom de domaine, sans protocole ni espace.'
+          [[ "$SSH_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || fail 'SSH_USER invalide : utiliser uniquement le nom du compte SSH.'
+          [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT > 0 && 10#$SSH_PORT < 65536 )) || fail 'SSH_PORT invalide : entier entre 1 et 65535.'
+          # Accepter le chemin cPanel avec ou sans slash final.
+          SSH_SERVER_DIR="${SSH_SERVER_DIR%/}/"
+          [[ "$SSH_SERVER_DIR" =~ ^/[a-zA-Z0-9_./-]+/$ && "$SSH_SERVER_DIR" != / ]] || fail 'SSH_SERVER_DIR invalide : chemin absolu du dossier API, sans espace.'
+          [[ "$SSH_PYTHON" =~ ^/[a-zA-Z0-9_./-]+/bin/python[0-9.]*$ ]] || fail 'SSH_PYTHON invalide : fournir uniquement le chemin absolu vers bin/python, sans source, commande ou espace.'
+          for key in SSH_SERVER_DIR SSH_PYTHON; do
+            value="${!key}"
+            [[ "$value" != *'/../'* && "$value" != *'/./'* && "$value" != *'//'* ]] || fail "$key invalide : segments de chemin interdits."
           done
-          [[ "$SITE_URL" == https://* ]]
+          [[ "$SITE_URL" == https://* ]] || fail 'SITE_URL doit commencer par https://.'
+          printf 'SSH_SERVER_DIR=%s\n' "$SSH_SERVER_DIR" >> "$GITHUB_ENV"
 
       - name: Installer les outils SSH
         run: |

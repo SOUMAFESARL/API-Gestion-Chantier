@@ -1,0 +1,265 @@
+name: Déploiement SSH
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Simuler le transfert sans modifier le serveur
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-ssh-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verifications:
+    # Décision du développeur (29/10/2026) : les tests automatisés sont supprimés le temps de
+    # la refonte du découpage. Restent les vérifications qui ne dépendent d'aucun test — la
+    # configuration Django se charge, aucune migration ne manque —, et **une exception** : la
+    # suite d'étanchéité entre entreprises (D9, plan de sortie du multi-schéma §4.3, lot 7).
+    # Elle bloque le déploiement : une fuite entre clients ne part pas en production.
+    name: Vérifications Django et étanchéité
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: postgres:16
+
+        # Le rôle créé par l'image est **superutilisateur** : PostgreSQL ne lui applique aucune
+        # politique RLS. Django se connecte donc avec `ccd`, créé plus bas sans privilège.
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: ccd_digital
+
+        ports:
+          - 5432:5432
+
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ccd_digital"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DJANGO_SETTINGS_MODULE: config.settings.test
+      DJANGO_SECRET_KEY: ci-only-secret-key-not-used-in-production
+
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ccd
+      POSTGRES_PASSWORD: test-only
+      POSTGRES_DB: ccd_digital
+
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Installer Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+
+      - name: Installer les dépendances
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/local.txt
+
+      - name: Créer le rôle de connexion de test
+        env:
+          PGPASSWORD: test-only
+        run: |
+          psql -h 127.0.0.1 -U postgres -d ccd_digital -v ON_ERROR_STOP=1 -c             "CREATE ROLE ccd LOGIN PASSWORD 'test-only' NOSUPERUSER NOBYPASSRLS CREATEDB;"
+
+      - name: Vérifier la configuration Django
+        run: |
+          python manage.py check
+
+      - name: Vérifier qu'aucune migration ne manque
+        run: |
+          python manage.py makemigrations --check --dry-run
+
+      # Couches 1 et 2 (socle du contexte, RLS) et couche 3 (chaque route, appelée par une
+      # entreprise sur les lignes d'une autre). Deux entreprises peuplées : 2 à 3 minutes.
+      - name: Suite d'étanchéité entre entreprises
+        run: |
+          python -m pytest apps/core/tests tests/etancheite -p no:cacheprovider -q -rfs
+
+  deploy:
+    needs: verifications
+    if: github.ref == 'refs/heads/master'
+    environment:
+      name: ${{ github.ref_name }}
+      url: ${{ vars.SITE_URL }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+      SSH_SERVER_DIR: ${{ secrets.SSH_SERVER_DIR }}
+      SSH_PYTHON: ${{ secrets.SSH_PYTHON }}
+      SITE_URL: ${{ vars.SITE_URL }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Valider la configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          for key in SSH_HOST SSH_USER SSH_SERVER_DIR SSH_PYTHON SITE_URL; do
+            if [[ -z "${!key}" ]]; then
+              echo "::error::Configuration manquante : $key"
+              exit 1
+            fi
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$SSH_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]
+          [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT > 0 && 10#$SSH_PORT < 65536 ))
+          [[ "$SSH_SERVER_DIR" =~ ^/[a-zA-Z0-9_./-]+/$ && "$SSH_SERVER_DIR" != / ]]
+          [[ "$SSH_PYTHON" =~ ^/[a-zA-Z0-9_./-]+/bin/python[0-9.]*$ ]]
+          for value in "$SSH_SERVER_DIR" "$SSH_PYTHON"; do
+            [[ "$value" != *'/../'* && "$value" != *'/./'* && "$value" != *'//'* ]]
+          done
+          [[ "$SITE_URL" == https://* ]]
+
+      - name: Installer les outils SSH
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y openssh-client rsync
+
+      - name: Préparer les fichiers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p deploy
+          cp -a apps config requirements templates deploy/
+          cp manage.py passenger_wsgi.py deploy/
+          # Les secrets, médias, bases locales et fichiers cPanel restent sur le serveur.
+          find deploy -type d -name __pycache__ -prune -exec rm -rf {} +
+          find deploy -type f \( -name '*.pyc' -o -name '.env*' -o -name '*.sqlite*' -o -name '*.log' \) -delete
+
+      - name: Configurer SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_PASSPHRASE: ${{ secrets.SSH_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${SSH_PRIVATE_KEY:?Secret SSH_PRIVATE_KEY manquant}"
+          umask 077
+          mkdir -p "$RUNNER_TEMP/deploy-ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" | sed 's/\r$//' > "$RUNNER_TEMP/deploy-ssh/key"
+          cat > "$RUNNER_TEMP/deploy-ssh/config" <<EOF
+          Host deploy-target
+            HostName $SSH_HOST
+            User $SSH_USER
+            Port $SSH_PORT
+            IdentityFile $RUNNER_TEMP/deploy-ssh/key
+            UserKnownHostsFile $RUNNER_TEMP/deploy-ssh/known_hosts
+            StrictHostKeyChecking accept-new
+            IdentitiesOnly yes
+            BatchMode yes
+            ConnectTimeout 30
+            ServerAliveInterval 15
+            ServerAliveCountMax 3
+          EOF
+          cat > "$RUNNER_TEMP/deploy-ssh/askpass" <<'EOF'
+          #!/bin/sh
+          printf '%s\n' "$SSH_PASSPHRASE"
+          EOF
+          chmod 700 "$RUNNER_TEMP/deploy-ssh/askpass"
+          eval "$(ssh-agent -a "$RUNNER_TEMP/deploy-ssh/agent.sock" -s)"
+          printf 'SSH_AUTH_SOCK=%s\nSSH_AGENT_PID=%s\n' "$SSH_AUTH_SOCK" "$SSH_AGENT_PID" >> "$GITHUB_ENV"
+          export SSH_ASKPASS="$RUNNER_TEMP/deploy-ssh/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=:0
+          if ! ssh-add "$RUNNER_TEMP/deploy-ssh/key" < /dev/null; then
+            echo "::error::Impossible de charger SSH_PRIVATE_KEY. Fournir la clé PRIVÉE complète avec ses lignes BEGIN/END et ses vrais retours à la ligne. Si elle est chiffrée, renseigner SSH_PASSPHRASE."
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/deploy-ssh/askpass"
+          echo "Clé privée chargée ; vérification de la connexion SSH."
+          if ! ssh -F "$RUNNER_TEMP/deploy-ssh/config" deploy-target true; then
+            echo "::error::Connexion SSH impossible. Vérifier SSH_HOST, SSH_USER, SSH_PORT et l'autorisation de la clé publique dans cPanel."
+            exit 1
+          fi
+          ssh -F "$RUNNER_TEMP/deploy-ssh/config" deploy-target \
+            "bash -s -- '$SSH_SERVER_DIR' '$SSH_PYTHON'" <<'REMOTE'
+          set -euo pipefail
+          if [[ ! -d "$1" || ! -w "$1" ]]; then
+            echo '::error::SSH_SERVER_DIR doit être un dossier existant et accessible en écriture.'
+            exit 1
+          fi
+          if [[ ! -x "$2" ]]; then
+            echo '::error::SSH_PYTHON doit désigner le Python exécutable du virtualenv cPanel.'
+            exit 1
+          fi
+          if ! command -v rsync >/dev/null; then
+            echo '::error::rsync est absent du serveur ; demander son installation à l’hébergeur.'
+            exit 1
+          fi
+          REMOTE
+
+      - name: Transférer les fichiers par SSH
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RSYNC_RSH="ssh -F $RUNNER_TEMP/deploy-ssh/config"
+          options=(-rlptz --checksum --delay-updates --timeout=120 --itemize-changes --omit-dir-times)
+          if [[ "$DRY_RUN" == true ]]; then options+=(--dry-run); fi
+          rsync "${options[@]}" deploy/ "deploy-target:$SSH_SERVER_DIR"
+
+      - name: Installer, migrer et redémarrer Passenger
+        if: env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -F "$RUNNER_TEMP/deploy-ssh/config" deploy-target \
+            "bash -s -- '$SSH_SERVER_DIR' '$SSH_PYTHON'" <<'REMOTE'
+          set -euo pipefail
+          cd "$1"
+          # Activer aussi PATH pour les outils de l'environnement virtuel cPanel.
+          export PATH="$(dirname "$2"):$PATH"
+          export DJANGO_SETTINGS_MODULE=config.settings.cpanel
+          "$2" -m pip install -r requirements/production.txt
+          "$2" manage.py check
+          "$2" manage.py makemigrations --check --dry-run
+          "$2" manage.py migrate --noinput
+          "$2" manage.py collectstatic --noinput
+          mkdir -p tmp
+          touch tmp/restart.txt
+          REMOTE
+
+      - name: Vérifier le site
+        if: env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --output /dev/null \
+            --proto '=https' --proto-redir '=https' \
+            --retry 3 --retry-delay 10 --retry-all-errors \
+            --connect-timeout 10 --max-time 60 "$SITE_URL"
+          echo "Déploiement SSH terminé : $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Signaler la simulation
+        if: env.DRY_RUN == 'true'
+        run: echo "Simulation terminée, aucun transfert ni commande de déploiement exécuté." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Nettoyer les identifiants SSH
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${SSH_AGENT_PID:-}" ]]; then ssh-agent -k || true; fi
+          rm -f "$RUNNER_TEMP/deploy-ssh/key" "$RUNNER_TEMP/deploy-ssh/config" \
+            "$RUNNER_TEMP/deploy-ssh/known_hosts" "$RUNNER_TEMP/deploy-ssh/askpass"

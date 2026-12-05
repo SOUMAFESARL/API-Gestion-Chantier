@@ -57,10 +57,16 @@ class Command(BaseCommand):
             action="store_true",
             help="Affiche les volumes à traiter sans écrire en base ni sur disque.",
         )
+        parser.add_argument(
+            "--regenerer-rapports",
+            action="store_true",
+            help="Régénère la dernière version PDF des rapports déjà archivés en GED.",
+        )
 
     def handle(self, *args, **options):
         slug = (options.get("slug") or "").strip()
         dry_run = bool(options.get("dry_run"))
+        regenerer_rapports = bool(options.get("regenerer_rapports"))
 
         with portee_plateforme(motif="synchronisation_ged_initiale"):
             qs_entreprises = Entreprise.objects.order_by("slug")
@@ -84,7 +90,11 @@ class Command(BaseCommand):
         for entreprise in entreprises:
             totaux["entreprises"] += 1
             with contexte_entreprise(entreprise.pk):
-                bilan = self._synchroniser_entreprise(entreprise, dry_run=dry_run)
+                bilan = self._synchroniser_entreprise(
+                    entreprise,
+                    dry_run=dry_run,
+                    regenerer_rapports=regenerer_rapports,
+                )
                 for cle, valeur in bilan.items():
                     totaux[cle] += valeur
 
@@ -101,7 +111,13 @@ class Command(BaseCommand):
             )
         )
 
-    def _synchroniser_entreprise(self, entreprise: Entreprise, *, dry_run: bool) -> dict[str, int]:
+    def _synchroniser_entreprise(
+        self,
+        entreprise: Entreprise,
+        *,
+        dry_run: bool,
+        regenerer_rapports: bool = False,
+    ) -> dict[str, int]:
         stats = {
             "contrats": 0,
             "ordres_service": 0,
@@ -154,7 +170,11 @@ class Command(BaseCommand):
         for rapport in rapports:
             stats["rapports"] += 1
             if not dry_run:
-                archiver_rapport_approuve(rapport, notifier=False)
+                archiver_rapport_approuve(
+                    rapport,
+                    notifier=False,
+                    forcer_regeneration=regenerer_rapports,
+                )
 
         # 5. Migration vers le coffre privé (StockageGed) des fichiers locaux sous MEDIA_ROOT
         if isinstance(default_storage, FileSystemStorage):

@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 
 from django.db.models import Q
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
@@ -20,8 +21,6 @@ from apps.chantier.permissions import (
     PeutRedigerRapports,
     PeutValiderRapports,
 )
-from apps.chantier.services.fonctions import projets_ids_avec_permission_chantier
-from apps.core.droits import est_dg
 from apps.chantier.selectors.journal import (
     document,
     existant,
@@ -41,6 +40,7 @@ from apps.chantier.serializers.journal import (
     SignatureJournalSerializer,
     SynchronisationJournalSerializer,
 )
+from apps.chantier.services.fonctions import projets_ids_avec_permission_chantier
 from apps.chantier.services.hors_ligne import paquet_hors_ligne, synchroniser
 from apps.chantier.services.journal import (
     alerter_journal,
@@ -56,7 +56,9 @@ from apps.chantier.services.journal import (
     statut_journal,
     supprimer_brouillon,
 )
+from apps.chantier.services.pdf_journal import generer_pdf_journal_chantier
 from apps.chantier.services.relance import ETAPE_EXTERNE
+from apps.core.droits import est_dg
 
 
 def filtres(request):
@@ -322,6 +324,23 @@ class JournalRapportDetailView(APIView):
         self.check_object_permissions(request, journal.rapport)
         supprimer_brouillon(journal=journal, utilisateur=request.user)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class JournalRapportPdfView(APIView):
+    """Téléchargement du PDF officiel du journal de chantier (image fidèle de l'écran)."""
+
+    permission_classes = [IsAuthenticated, PeutConsulterRapports | PeutRedigerRapports]
+
+    @extend_schema(responses={(200, "application/pdf"): OpenApiTypes.BINARY})
+    def get(self, request, pk):
+        journal = charger_journal(request, pk)
+        pdf_bytes = generer_pdf_journal_chantier(journal.rapport, journal)
+        ref = reference(journal) or f"RPT-{journal.rapport.date_rapport:%Y%m%d}"
+        nom_fichier = f"rapport-journalier-{ref}.pdf"
+        reponse = HttpResponse(pdf_bytes, content_type="application/pdf")
+        reponse["Content-Disposition"] = f'attachment; filename="{nom_fichier}"'
+        reponse["Cache-Control"] = "no-store"
+        return reponse
 
 
 class JournalDraftView(APIView):

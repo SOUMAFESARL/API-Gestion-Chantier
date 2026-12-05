@@ -31,7 +31,6 @@ from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from typing import Any
-from xml.sax.saxutils import escape
 
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
@@ -55,7 +54,7 @@ from apps.ged.models import Document, LiaisonDocument, PartageDocument, VersionD
 from apps.ged.services.audit import journaliser_evenement_ged
 from apps.ged.services.documents import ajouter_version, creer_document_automatique
 from apps.ged.validators import EXTENSIONS_AUTORISEES, TAILLE_MAX_FICHIER_OCTETS
-from apps.projets.models import Avenant, Element, Projet, ProjetContrat
+from apps.projets.models import Avenant, Projet, ProjetContrat
 
 logger = logging.getLogger(__name__)
 
@@ -562,8 +561,7 @@ def archiver_contrat_projet(
                     f"depuis la fiche projet {projet.reference}."
                 ),
                 commentaire=(
-                    f"Contrat du marché v{contrat.version} — "
-                    f"{contrat.nom or content_file.name}"
+                    f"Contrat du marché v{contrat.version} — {contrat.nom or content_file.name}"
                 ),
                 document_existant=doc_existant,
                 maj_nom_si_different=bool(contrat.est_actif),
@@ -768,8 +766,7 @@ def archiver_avenant(
                     if lu_doc is not None:
                         cf_doc, sha_doc = lu_doc
                         nom_doc = (
-                            f"Avenant {avenant.numero} — "
-                            f"{avenant.document_nom or 'Document signé'}"
+                            f"Avenant {avenant.numero} — {avenant.document_nom or 'Document signé'}"
                         )[:255]
                         doc, ver, liaison, _ = _archiver_dans_document(
                             projet=projet,
@@ -879,8 +876,7 @@ def retirer_documents_avenant(avenant: Avenant, utilisateur: Any = None) -> int:
     try:
         with _contexte_pour_entreprise(entreprise_id), transaction.atomic():
             liaisons = list(
-                LiaisonDocument.objects.select_related("document")
-                .filter(
+                LiaisonDocument.objects.select_related("document").filter(
                     type_source=TypeSourceLiaison.F1_CONTRAT,
                     objet_id=avenant.pk,
                     supprime_le__isnull=True,
@@ -936,240 +932,10 @@ def generer_pdf_synthese_rapport(
     rapport: RapportJournalier,
     journal: JournalChantier | None = None,
 ) -> bytes:
-    """Génère une fiche de synthèse PDF minimale et propre pour un rapport approuvé (ReportLab)."""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.lib.units import mm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    """Génère le PDF officiel du journal de chantier (identique à la vue détaillée)."""
+    from apps.chantier.services.pdf_journal import generer_pdf_journal_chantier
 
-    tampon = BytesIO()
-    styles = getSampleStyleSheet()
-    styles["Normal"].fontSize = 9
-    styles["Normal"].leading = 13
-
-    def p(
-        texte: Any,
-        style: str = "Normal",
-        *,
-        gras: bool = False,
-        italique: bool = False,
-    ) -> Paragraph:
-        contenu_html = escape(str(texte if texte is not None else "")).replace("\n", "<br/>")
-        if italique:
-            contenu_html = f"<i>{contenu_html}</i>"
-        if gras:
-            contenu_html = f"<b>{contenu_html}</b>"
-        return Paragraph(contenu_html, styles[style])
-
-    projet = rapport.projet
-    entreprise = getattr(projet, "entreprise", None)
-    saisie = journal.saisie if journal and isinstance(journal.saisie, dict) else {}
-
-    couleur_brute = getattr(entreprise, "couleur_primaire", "") or "#D4652A"
-    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", couleur_brute):
-        couleur_brute = "#D4652A"
-    couleur_accent = colors.HexColor(couleur_brute)
-
-    contenu: list[Any] = [
-        p("RAPPORT JOURNALIER DE CHANTIER", "Title"),
-        p(
-            f"{projet.reference} — {projet.nom} | Journée du {rapport.date_rapport:%d/%m/%Y}",
-            "Heading2",
-        ),
-        Spacer(1, 3 * mm),
-    ]
-
-    # Tableau d'en-tête synthétique
-    localisation = ", ".join(filter(None, [projet.ville, projet.quartier])) or "—"
-    meteo_txt = rapport.get_meteo_display()
-    meteo_saisie = saisie.get("meteo") if isinstance(saisie.get("meteo"), dict) else None
-    if meteo_saisie and any(meteo_saisie.values()):
-        morceaux = [
-            f"Matin : {meteo_saisie.get('matin') or '—'}",
-            f"Après-midi : {meteo_saisie.get('apres_midi') or '—'}",
-        ]
-        if meteo_saisie.get("conditions"):
-            morceaux.append(f"Conditions : {meteo_saisie['conditions']}")
-        meteo_txt = " | ".join(morceaux)
-
-    horaires_txt = "—"
-    if saisie.get("heure_debut") or saisie.get("heure_fin"):
-        horaires_txt = f"{saisie.get('heure_debut') or '?'} -> {saisie.get('heure_fin') or '?'}"
-
-    valide_le_txt = (
-        timezone.localtime(rapport.valide_le).strftime("%d/%m/%Y %H:%M")
-        if rapport.valide_le
-        else "—"
-    )
-
-    lignes_entete = [
-        [p("Entreprise", gras=True), p(getattr(entreprise, "raison_sociale", None) or "—")],
-        [p("Chantier", gras=True), p(f"{projet.reference} — {projet.nom}")],
-        [p("Localisation", gras=True), p(localisation)],
-        [p("Date du rapport", gras=True), p(f"{rapport.date_rapport:%d/%m/%Y}")],
-        [p("Statut", gras=True), p(f"{rapport.get_statut_display()} (le {valide_le_txt})")],
-        [p("Rédacteur", gras=True), p(_nom_utilisateur(rapport.auteur))],
-        [p("Approuvé par", gras=True), p(_nom_utilisateur(rapport.valide_par))],
-        [p("Horaires / Météo", gras=True), p(f"{horaires_txt} | {meteo_txt}")],
-        [p("Effectif présent", gras=True), p(f"{rapport.effectif_present} personne(s)")],
-    ]
-    tableau_entete = Table(lignes_entete, colWidths=[45 * mm, 125 * mm])
-    tableau_entete.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F3F4F6")),
-                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D1D5DB")),
-                ("LINEABOVE", (0, 0), (-1, 0), 1.5, couleur_accent),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-            ]
-        )
-    )
-    contenu.append(tableau_entete)
-    contenu.append(Spacer(1, 5 * mm))
-
-    # Arrêt de chantier éventuel
-    arret = saisie.get("arret")
-    if isinstance(arret, dict) and arret.get("motif"):
-        contenu.append(p("Arrêt de chantier déclaré", "Heading3"))
-        contenu.append(p(f"Motif : {arret.get('motif')} — {arret.get('precision') or ''}"))
-        contenu.append(Spacer(1, 3 * mm))
-
-    # Observations / Note de fin de journée
-    note = (saisie.get("note_redacteur") or rapport.observations or "").strip()
-    if note:
-        contenu.append(p("Observations et faits marquants", "Heading3"))
-        contenu.append(p(note))
-        contenu.append(Spacer(1, 4 * mm))
-
-    # Activités réalisées (si saisie structurée disponible)
-    activites = [a for a in (saisie.get("activites") or []) if isinstance(a, dict)]
-    if activites:
-        ids_act = [a["activite_id"] for a in activites if a.get("activite_id")]
-        libelles_act: dict[str, tuple[str, str]] = {}
-        if ids_act:
-            try:
-                for pk, lib, unite in Element.objects.filter(pk__in=ids_act).values_list(
-                    "pk", "libelle", "unite"
-                ):
-                    libelles_act[str(pk)] = (lib, unite or "")
-            except Exception:
-                libelles_act = {}
-
-        lignes_travaux = [
-            [
-                p("Tâche / Activité", gras=True),
-                p("Mesure du jour", gras=True),
-                p("Observation", gras=True),
-            ]
-        ]
-        for a in activites:
-            aid = str(a.get("activite_id") or "")
-            libelle, unite = libelles_act.get(aid, (aid or "Activité", ""))
-            if a.get("pourcentage_jour") is not None:
-                mesure = f"{a['pourcentage_jour']} %"
-            elif a.get("jalon_atteint"):
-                mesure = "Jalon atteint"
-            elif a.get("quantite_jour") is not None:
-                mesure = f"{a['quantite_jour']} {unite}".strip()
-            else:
-                mesure = "—"
-            lignes_travaux.append([p(libelle), p(mesure), p(a.get("observation") or "—")])
-
-        contenu.append(p("Travaux déclarés", "Heading3"))
-        tableau_travaux = Table(lignes_travaux, colWidths=[75 * mm, 35 * mm, 60 * mm])
-        tableau_travaux.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E5E7EB")),
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D1D5DB")),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                ]
-            )
-        )
-        contenu.append(tableau_travaux)
-        contenu.append(Spacer(1, 4 * mm))
-
-    # Incidents / Blocages / Médias résumés
-    nb_photos = len(saisie.get("photos") or [])
-    nb_incidents = len(saisie.get("incidents") or [])
-    nb_blocages = len(saisie.get("blocages") or []) or int(rapport.blocages_critiques or 0)
-    if nb_photos or nb_incidents or nb_blocages:
-        contenu.append(p("Indicateurs complémentaires", "Heading3"))
-        contenu.append(
-            p(
-                f"Incidents déclarés : {nb_incidents} | "
-                f"Blocages : {nb_blocages} | "
-                f"Photos jointes : {nb_photos}"
-            )
-        )
-        contenu.append(Spacer(1, 4 * mm))
-
-    # Signatures
-    signatures = [s for s in (getattr(journal, "signatures", None) or []) if isinstance(s, dict)]
-    if signatures:
-        contenu.append(p("Circuit d'approbation", "Heading3"))
-        lignes_sig = [
-            [
-                p("Étape", gras=True),
-                p("Signataire", gras=True),
-                p("Date", gras=True),
-                p("Commentaire", gras=True),
-            ]
-        ]
-        for sig in signatures:
-            lignes_sig.append(
-                [
-                    p(sig.get("etape") or "—"),
-                    p(sig.get("nom") or "—"),
-                    p(str(sig.get("signe_le") or "—")[:19].replace("T", " ")),
-                    p(sig.get("commentaire") or "—"),
-                ]
-            )
-        tab_sig = Table(lignes_sig, colWidths=[30 * mm, 45 * mm, 35 * mm, 60 * mm])
-        tab_sig.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E5E7EB")),
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D1D5DB")),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                ]
-            )
-        )
-        contenu.append(tab_sig)
-        contenu.append(Spacer(1, 4 * mm))
-    elif rapport.commentaire_validation:
-        contenu.append(p("Commentaire d'approbation", "Heading3"))
-        contenu.append(p(rapport.commentaire_validation))
-        contenu.append(Spacer(1, 4 * mm))
-
-    contenu.append(
-        p(
-            "Document généré et archivé automatiquement en GED — CCD Digital.",
-            "Normal",
-            italique=True,
-        )
-    )
-
-    doc = SimpleDocTemplate(
-        tampon,
-        pagesize=A4,
-        rightMargin=20 * mm,
-        leftMargin=20 * mm,
-        topMargin=18 * mm,
-        bottomMargin=18 * mm,
-        title=f"Rapport journalier {projet.reference} {rapport.date_rapport:%Y-%m-%d}",
-    )
-    doc.build(contenu)
-    return tampon.getvalue()
+    return generer_pdf_journal_chantier(rapport, journal)
 
 
 def archiver_rapport_approuve(
@@ -1177,6 +943,7 @@ def archiver_rapport_approuve(
     fichier_pdf: Any = None,
     *,
     notifier: bool = True,
+    forcer_regeneration: bool = False,
 ) -> dict[str, Any]:
     """Archive en GED un `RapportJournalier` approuvé (F2 -> F6).
 
@@ -1302,7 +1069,7 @@ def archiver_rapport_approuve(
                         )
                         hashes_rapports.add(sha_pdf)
                         bilan["rapport"] = (doc_r, ver_r, liaison_r)
-                elif doc_synthese_existant is not None:
+                elif doc_synthese_existant is not None and not forcer_regeneration:
                     # Déjà généré lors d'une exécution précédente : strictement idempotent
                     # (évite le recalcul ReportLab dont les horodatages changent le SHA-256).
                     ver_existante = doc_synthese_existant.derniere_version
@@ -1344,7 +1111,7 @@ def archiver_rapport_approuve(
                                 f"Synthèse PDF générée automatiquement — "
                                 f"rapport approuvé du {rapport.date_rapport:%d/%m/%Y}"
                             ),
-                            document_existant=None,
+                            document_existant=doc_synthese_existant,
                             cle_regroupement_notif=cle_notif,
                             notifier=notifier,
                         )
@@ -1399,9 +1166,7 @@ def archiver_rapport_approuve(
                     if photo.get("horodatage_utc"):
                         details_desc.append(f"Prise de vue : {photo['horodatage_utc']}.")
                     if photo.get("latitude") is not None and photo.get("longitude") is not None:
-                        details_desc.append(
-                            f"GPS : {photo['latitude']}, {photo['longitude']}."
-                        )
+                        details_desc.append(f"GPS : {photo['latitude']}, {photo['longitude']}.")
 
                     cf_photo = ContentFile(octets, name=nom_fichier)
                     doc_p, ver_p, liaison_p, _ = _archiver_dans_document(

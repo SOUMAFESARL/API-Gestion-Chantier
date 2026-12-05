@@ -79,7 +79,9 @@ class DocumentListCreateView(APIView):
         parameters=[
             OpenApiParameter("projet", OpenApiTypes.UUID, description="UUID du projet"),
             OpenApiParameter(
-                "categorie", OpenApiTypes.STR, description="Catégorie BTP (6 valeurs)"
+                "categorie",
+                OpenApiTypes.STR,
+                description="Catégorie BTP (7 valeurs : PLANS, CONTRATS, RAPPORTS, PV, ADMINISTRATIF, PHOTOS, DIVERS)",
             ),
             OpenApiParameter(
                 "origine",
@@ -119,7 +121,7 @@ class DocumentListCreateView(APIView):
             201: DocumentGedSerializer,
             400: OpenApiResponse(description="Champs invalides ou format de fichier non autorisé."),
             403: OpenApiResponse(description="Droit de dépôt ou affectation projet refusé."),
-            413: OpenApiResponse(description="Taille du fichier supérieure à 50 Mo."),
+            413: OpenApiResponse(description="Taille du fichier supérieure à 200 Mo."),
         },
     )
     def post(self, request):
@@ -295,7 +297,7 @@ class DocumentVersionsView(APIView):
         responses={
             201: VersionDocumentSerializer,
             400: OpenApiResponse(description="Note de révision manquante ou fichier invalide."),
-            413: OpenApiResponse(description="Taille du fichier supérieure à 50 Mo."),
+            413: OpenApiResponse(description="Taille du fichier supérieure à 200 Mo."),
             422: OpenApiResponse(description="Document automatique non modifiable manuellement."),
         },
     )

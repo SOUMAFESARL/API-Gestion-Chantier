@@ -36,6 +36,7 @@ __all__ = [
     "PeutDeposerDivers",
     "PeutDeposerPhotos",
     "PeutDeposerPlans",
+    "PeutDeposerPv",
     "PeutDeposerRapports",
     "PeutGererPartageOuAuditGed",
     "PeutSupprimerAdministratif",
@@ -44,6 +45,7 @@ __all__ = [
     "PeutSupprimerDocument",
     "PeutSupprimerPhotos",
     "PeutSupprimerPlans",
+    "PeutSupprimerPv",
     "PeutSupprimerRapports",
     "PeutTelechargerDocument",
     "PeutVoirAdministratif",
@@ -51,6 +53,7 @@ __all__ = [
     "PeutVoirDivers",
     "PeutVoirPhotos",
     "PeutVoirPlans",
+    "PeutVoirPv",
     "PeutVoirRapports",
     "categories_visibles_utilisateur",
     "est_administrateur_ou_cp",
@@ -67,6 +70,7 @@ ORDRE_CATEGORIES_GED: tuple[str, ...] = (
     CategorieDocument.PLANS,
     CategorieDocument.CONTRATS,
     CategorieDocument.RAPPORTS,
+    CategorieDocument.PV,
     CategorieDocument.ADMINISTRATIF,
     CategorieDocument.PHOTOS,
     CategorieDocument.DIVERS,
@@ -558,6 +562,18 @@ class PeutDeposerRapports(_GardeBaseGed):
 
 class PeutSupprimerRapports(PeutSupprimerDocument):
     code_permission = "ged.supprimer_rapports"
+
+
+class PeutVoirPv(_GardeBaseGed):
+    code_permission = "ged.voir_pv"
+
+
+class PeutDeposerPv(_GardeBaseGed):
+    code_permission = "ged.deposer_pv"
+
+
+class PeutSupprimerPv(PeutSupprimerDocument):
+    code_permission = "ged.supprimer_pv"
 
 
 class PeutVoirAdministratif(_GardeBaseGed):

@@ -134,12 +134,12 @@ def test_stockage_prive_isole_de_media_root(entreprise_demo, settings):
     assert not chemin_public.exists()
 
 
-def test_pont_f1_50mo_auteur_os_et_retrait_synchronise_avenant(
+def test_pont_f1_200mo_auteur_os_et_retrait_synchronise_avenant(
     entreprise_demo, django_capture_on_commit_callbacks
 ):
-    """Plafond 50 Mo F1, auteur réel OS sur PATCH projet, sous_type AVENANT & retrait synchro."""
-    assert MAX_FICHIER == 50 * 1024 * 1024
-    assert MAX_LOT == 50 * 1024 * 1024
+    """Plafond 200 Mo F1, auteur réel OS sur PATCH projet, sous_type AVENANT & retrait synchro."""
+    assert MAX_FICHIER == 200 * 1024 * 1024
+    assert MAX_LOT == 200 * 1024 * 1024
 
     dg = creer_utilisateur(entreprise_demo, "DG", prenom="Moussa", nom="Diallo", is_owner=True)
     cp = creer_utilisateur(entreprise_demo, "CP", prenom="Sévérin", nom="Zran")

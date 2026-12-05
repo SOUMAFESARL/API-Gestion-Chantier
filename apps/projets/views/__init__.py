@@ -201,7 +201,7 @@ class ProjetListCreateView(APIView):
             "Statut facultatif, EN_ATTENTE par defaut. "
             "Budget en centimes FCFA. Fin strictement apres debut. "
             "Contrat du marche unique facultatif : envoyer 1 fichier dans multipart/form-data "
-            "sous la cle contrat (PDF/JPG/JPEG/PNG, max 50 Mo)."
+            "sous la cle contrat (PDF/JPG/JPEG/PNG, max 200 Mo)."
         ),
         request=ProjetPostSerializer,
         responses={201: ProjetCreationResponseSerializer},

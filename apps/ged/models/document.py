@@ -18,7 +18,7 @@ from apps.ged.models.exceptions import DocumentAutomatiqueNonSupprimable
 class Document(ModeleEntreprise):
     """Document rattaché à un projet de construction.
 
-    Chaque document appartient à l'une des 6 catégories métier BTP.
+    Chaque document appartient à l'une des 7 catégories métier BTP.
     Un document marqué `est_automatique=True` (remonté de F1, F2 ou F9)
     est inaltérable et ne peut être supprimé par personne.
     """
@@ -36,7 +36,7 @@ class Document(ModeleEntreprise):
         choices=CategorieDocument.choices,
         db_index=True,
         help_text=_(
-            "Catégorie métier BTP (PLANS, CONTRATS, RAPPORTS, ADMINISTRATIF, PHOTOS, DIVERS)."
+            "Catégorie métier BTP (PLANS, CONTRATS, RAPPORTS, PV, ADMINISTRATIF, PHOTOS, DIVERS)."
         ),
     )
     nom = models.CharField(

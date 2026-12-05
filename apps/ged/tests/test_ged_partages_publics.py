@@ -42,6 +42,8 @@ def test_partage_reserve_ad_dg_do_cp_et_consultation_anonyme_version_active(entr
     mag = creer_utilisateur(entreprise_demo, "MAG")
 
     projet = creer_projet(entreprise_demo, createur=dg, chef_projet=cp)
+    affecter_projet(ad, projet, RoleProjet.CHEF_PROJET)
+    affecter_projet(do, projet, RoleProjet.CHEF_PROJET)
     affecter_projet(cp, projet, RoleProjet.CHEF_PROJET)
     affecter_projet(ct, projet, RoleProjet.CONDUCTEUR_TRAVAUX)
     affecter_projet(cc, projet, RoleProjet.CHEF_CHANTIER)

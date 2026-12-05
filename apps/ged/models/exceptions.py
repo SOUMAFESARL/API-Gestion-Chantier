@@ -40,23 +40,24 @@ class SuppressionVersionInterdite(ErreurMetier):
 
 
 class TailleFichierDepassee(ErreurMetier):
-    """La taille du fichier dépasse le plafond de 50 Mo (F6 §2)."""
+    """La taille du fichier dépasse le plafond de 200 Mo (F6 §2)."""
 
     status_code = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
     code_metier = "taille_fichier_depassee"
     default_detail = _(
-        "La taille du fichier dépasse la limite maximale autorisée de 50 Mo."
+        "La taille du fichier dépasse la limite maximale autorisée de 200 Mo."
     )
 
 
 class FormatFichierNonAutorise(ErreurMetier):
-    """Format de fichier non supporté dans le périmètre MVP F6."""
+    """Format de fichier non supporté dans le périmètre F6."""
 
     status_code = status.HTTP_400_BAD_REQUEST
     code_metier = "format_fichier_non_autorise"
     default_detail = _(
         "Le format de fichier n'est pas autorisé. "
-        "Formats autorisés dans le périmètre F6 : PDF, JPG, PNG, DOC, DOCX, XLS, XLSX."
+        "Formats autorisés dans le périmètre F6 : PDF, JPG, PNG, DOC, DOCX, XLS, XLSX, "
+        "et DWG (catégorie Plans)."
     )
 
 

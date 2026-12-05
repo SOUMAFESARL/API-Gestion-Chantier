@@ -85,7 +85,7 @@ REGISTRE: dict[str, DefPermission] = {
         DefPermission("pilotage.lire", "pilotage", 1, "Tableaux de bord"),
         DefPermission("pilotage.voir_montants", "pilotage", 3, "Voir les montants financiers"),
         # F6 GED (Gestion Documentaire) — rangs séquentiels pour garantir l'ordre
-        # Générales (1-2) puis par catégorie BTP : Voir -> Déposer -> Supprimer (3-20).
+        # Générales (1-2) puis par catégorie BTP : Voir -> Déposer -> Supprimer (3-23).
         DefPermission("ged.lire", "ged", 1, "Consulter la GED"),
         DefPermission("ged.telecharger", "ged", 2, "Télécharger un document"),
         DefPermission("ged.voir_plans", "ged", 3, "Voir les plans"),
@@ -97,27 +97,30 @@ REGISTRE: dict[str, DefPermission] = {
         DefPermission("ged.voir_rapports", "ged", 9, "Voir les rapports"),
         DefPermission("ged.deposer_rapports", "ged", 10, "Déposer des rapports"),
         DefPermission("ged.supprimer_rapports", "ged", 11, "Supprimer des rapports"),
+        DefPermission("ged.voir_pv", "ged", 12, "Voir les procès-verbaux (PV)"),
+        DefPermission("ged.deposer_pv", "ged", 13, "Déposer des procès-verbaux (PV)"),
+        DefPermission("ged.supprimer_pv", "ged", 14, "Supprimer des procès-verbaux (PV)"),
         DefPermission(
-            "ged.voir_administratif", "ged", 12, "Voir les documents administratifs"
+            "ged.voir_administratif", "ged", 15, "Voir les documents administratifs"
         ),
         DefPermission(
             "ged.deposer_administratif",
             "ged",
-            13,
+            16,
             "Déposer des documents administratifs",
         ),
         DefPermission(
             "ged.supprimer_administratif",
             "ged",
-            14,
+            17,
             "Supprimer des documents administratifs",
         ),
-        DefPermission("ged.voir_photos", "ged", 15, "Voir les photos"),
-        DefPermission("ged.deposer_photos", "ged", 16, "Déposer des photos"),
-        DefPermission("ged.supprimer_photos", "ged", 17, "Supprimer des photos"),
-        DefPermission("ged.voir_divers", "ged", 18, "Voir les documents divers"),
-        DefPermission("ged.deposer_divers", "ged", 19, "Déposer des documents divers"),
-        DefPermission("ged.supprimer_divers", "ged", 20, "Supprimer des documents divers"),
+        DefPermission("ged.voir_photos", "ged", 18, "Voir les photos"),
+        DefPermission("ged.deposer_photos", "ged", 19, "Déposer des photos"),
+        DefPermission("ged.supprimer_photos", "ged", 20, "Supprimer des photos"),
+        DefPermission("ged.voir_divers", "ged", 21, "Voir les documents divers"),
+        DefPermission("ged.deposer_divers", "ged", 22, "Déposer des documents divers"),
+        DefPermission("ged.supprimer_divers", "ged", 23, "Supprimer des documents divers"),
         # F9 Stock & Approvisionnements
         DefPermission(
             "stock.lire", "stock", 1, "Consulter le stock et les mouvements"

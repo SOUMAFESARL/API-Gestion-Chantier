@@ -442,6 +442,9 @@ class CodePermission(models.TextChoices):
     GED_VOIR_RAPPORTS = "ged.voir_rapports", "Voir les rapports"
     GED_DEPOSER_RAPPORTS = "ged.deposer_rapports", "Déposer des rapports"
     GED_SUPPRIMER_RAPPORTS = "ged.supprimer_rapports", "Supprimer des rapports"
+    GED_VOIR_PV = "ged.voir_pv", "Voir les procès-verbaux (PV)"
+    GED_DEPOSER_PV = "ged.deposer_pv", "Déposer des procès-verbaux (PV)"
+    GED_SUPPRIMER_PV = "ged.supprimer_pv", "Supprimer des procès-verbaux (PV)"
     GED_VOIR_ADMINISTRATIF = "ged.voir_administratif", "Voir les documents administratifs"
     GED_DEPOSER_ADMINISTRATIF = "ged.deposer_administratif", "Déposer des documents administratifs"
     GED_SUPPRIMER_ADMINISTRATIF = (
@@ -494,11 +497,12 @@ PermissionCode = CodePermission
 # F6 — Gestion Documentaire (GED)
 # --------------------------------------------------------------------------
 class CategorieDocument(models.TextChoices):
-    """Les 6 catégories métier BTP de la gestion documentaire (F6)."""
+    """Les 7 catégories métier BTP de la gestion documentaire (F6)."""
 
     PLANS = "PLANS", "Plans"
     CONTRATS = "CONTRATS", "Contrats"
     RAPPORTS = "RAPPORTS", "Rapports"
+    PV = "PV", "Procès-verbaux"
     ADMINISTRATIF = "ADMINISTRATIF", "Administratif"
     PHOTOS = "PHOTOS", "Photos"
     DIVERS = "DIVERS", "Divers"

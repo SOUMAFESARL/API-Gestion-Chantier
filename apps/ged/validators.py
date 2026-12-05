@@ -1,15 +1,16 @@
 """Validateurs de fichiers pour le module GED — CCD Digital (F6).
 
 Spécifications validées F6 :
-- Formats autorisés : PDF, JPG, PNG, DOC, DOCX, XLS, XLSX
+- Formats autorisés : PDF, JPG, PNG, DOC, DOCX, XLS, XLSX (+ DWG pour la catégorie Plans)
 - Contrôle strict du type MIME réel (magic bytes / inspection structurelle)
-- Taille maximale autorisée : 50 Mo par fichier
+- Taille maximale autorisée : 200 Mo par fichier
 - Empreinte cryptographique : SHA-256
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -17,9 +18,14 @@ from typing import Any
 from django.core.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
 
+from apps.core.enums import CategorieDocument
+
 __all__ = [
     "EXTENSIONS_AUTORISEES",
+    "EXTENSIONS_COMMUNES",
+    "EXTENSIONS_PLANS_UNIQUEMENT",
     "EXTENSION_MIME_MAPPING",
+    "MIME_DWG",
     "MIME_TYPES_AUTORISES",
     "TAILLE_MAX_FICHIER_OCTETS",
     "calculer_sha256",
@@ -30,11 +36,11 @@ __all__ = [
     "valider_taille_fichier",
 ]
 
-# Taille maximale autorisée : 50 Mo (50 * 1024 * 1024 octets)
-TAILLE_MAX_FICHIER_OCTETS: int = 50 * 1024 * 1024
+# Taille maximale autorisée : 200 Mo (200 * 1024 * 1024 octets)
+TAILLE_MAX_FICHIER_OCTETS: int = 200 * 1024 * 1024
 
 # Extensions autorisées (minuscules, avec point)
-EXTENSIONS_AUTORISEES: frozenset[str] = frozenset({
+EXTENSIONS_COMMUNES: frozenset[str] = frozenset({
     ".pdf",
     ".jpg",
     ".jpeg",
@@ -44,6 +50,8 @@ EXTENSIONS_AUTORISEES: frozenset[str] = frozenset({
     ".xls",
     ".xlsx",
 })
+EXTENSIONS_PLANS_UNIQUEMENT: frozenset[str] = frozenset({".dwg"})
+EXTENSIONS_AUTORISEES: frozenset[str] = EXTENSIONS_COMMUNES | EXTENSIONS_PLANS_UNIQUEMENT
 
 # Types MIME autorisés
 MIME_PDF = "application/pdf"
@@ -53,6 +61,10 @@ MIME_DOC = "application/msword"
 MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 MIME_XLS = "application/vnd.ms-excel"
 MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+MIME_DWG = "image/vnd.dwg"
+
+# Signature binaire AutoCAD DWG (AC10xx R11..2018+, AC1.xx, AC2.xx, MC0.0)
+_REGEX_SIGNATURE_DWG = re.compile(rb"^(?:AC10\d{2}|AC[12]\.\d{1,2}|MC0\.0)")
 
 # Signature binaire des conteneurs Microsoft OLE2 (Word .doc / Excel .xls 97-2003)
 _SIGNATURE_OLE2 = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -70,6 +82,7 @@ MIME_TYPES_AUTORISES: frozenset[str] = frozenset({
     MIME_DOCX,
     MIME_XLS,
     MIME_XLSX,
+    MIME_DWG,
 })
 
 # Correspondance extension -> types MIME acceptables
@@ -82,6 +95,7 @@ EXTENSION_MIME_MAPPING: dict[str, set[str]] = {
     ".docx": {MIME_DOCX},
     ".xls": {MIME_XLS},
     ".xlsx": {MIME_XLSX},
+    ".dwg": {MIME_DWG},
 }
 
 
@@ -105,7 +119,7 @@ def obtenir_taille_fichier(fichier: Any) -> int:
 
 
 def valider_taille_fichier(fichier: Any, max_octets: int = TAILLE_MAX_FICHIER_OCTETS) -> int:
-    """Vérifie que le fichier n'est pas vide et ne dépasse pas la limite autorisée (50 Mo)."""
+    """Vérifie que le fichier n'est pas vide et ne dépasse pas la limite autorisée (200 Mo)."""
     taille = obtenir_taille_fichier(fichier)
     if taille <= 0:
         raise ValidationError(
@@ -123,7 +137,7 @@ def valider_taille_fichier(fichier: Any, max_octets: int = TAILLE_MAX_FICHIER_OC
     return taille
 
 
-def valider_extension_fichier(nom_fichier: str) -> str:
+def valider_extension_fichier(nom_fichier: str, categorie: str | None = None) -> str:
     """Valide l'extension du nom de fichier et renvoie l'extension normalisée."""
     if not nom_fichier or "." not in nom_fichier:
         raise ValidationError(
@@ -135,10 +149,16 @@ def valider_extension_fichier(nom_fichier: str) -> str:
         raise ValidationError(
             _(
                 "Extension non autorisée. Les formats autorisés sont : "
-                "PDF, JPG, PNG, DOC, DOCX, XLS, XLSX."
+                "PDF, JPG, PNG, DOC, DOCX, XLS, XLSX, et DWG pour la catégorie Plans."
             ),
             code="extension_non_autorisee",
         )
+    if ext in EXTENSIONS_PLANS_UNIQUEMENT and categorie is not None:
+        if str(categorie).strip().upper() != CategorieDocument.PLANS:
+            raise ValidationError(
+                _("Le format AutoCAD (.dwg) est uniquement autorisé dans la catégorie Plans."),
+                code="extension_non_autorisee_categorie",
+            )
     return ext
 
 
@@ -221,10 +241,14 @@ def detecter_type_mime(fichier: Any) -> str:
             if hasattr(fichier, "seek"):
                 fichier.seek(0)
 
+    # 6. Signature binaire AutoCAD DWG (6 premiers octets : AC10xx / AC1.xx / AC2.xx / MC0.0)
+    if len(header) >= 6 and _REGEX_SIGNATURE_DWG.match(header[:6]):
+        return MIME_DWG
+
     raise ValidationError(
         _(
             "Contenu de fichier non reconnu ou non autorisé. "
-            "Formats valides acceptés : PDF, JPG, PNG, DOC, DOCX, XLS, XLSX."
+            "Formats valides acceptés : PDF, JPG, PNG, DOC, DOCX, XLS, XLSX, et DWG (Plans)."
         ),
         code="type_mime_invalide",
     )
@@ -258,12 +282,16 @@ def calculer_sha256(fichier: Any) -> str:
     return hasher.hexdigest()
 
 
-def valider_fichier_ged(fichier: Any, nom_fichier: str | None = None) -> dict[str, Any]:
+def valider_fichier_ged(
+    fichier: Any,
+    nom_fichier: str | None = None,
+    categorie: str | None = None,
+) -> dict[str, Any]:
     """Validation complète d'un fichier GED.
 
     Vérifie :
-    1. Taille du fichier (0 < taille <= 50 Mo)
-    2. Extension du nom de fichier (.pdf, .jpg, .jpeg, .png, .doc, .docx, .xls, .xlsx)
+    1. Taille du fichier (0 < taille <= 200 Mo)
+    2. Extension du nom de fichier (.pdf, .jpg, .jpeg, .png, .doc, .docx, .xls, .xlsx, .dwg Plans)
     3. Type MIME réel via magic bytes
     4. Concordance stricte entre l'extension déclarée et le contenu MIME réel
     5. Calcul du hash SHA-256
@@ -291,8 +319,8 @@ def valider_fichier_ged(fichier: Any, nom_fichier: str | None = None) -> dict[st
             code="nom_fichier_manquant",
         )
 
-    # 1. Vérification de l'extension
-    extension = valider_extension_fichier(nom_a_tester)
+    # 1. Vérification de l'extension (et de la cohérence catégorie pour .dwg)
+    extension = valider_extension_fichier(nom_a_tester, categorie=categorie)
 
     # 2. Vérification de la taille
     taille = valider_taille_fichier(fichier, TAILLE_MAX_FICHIER_OCTETS)

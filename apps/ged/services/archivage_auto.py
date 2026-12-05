@@ -184,7 +184,7 @@ def _lire_fieldfile_en_content_file(
 
     if not octets or len(octets) > TAILLE_MAX_FICHIER_OCTETS:
         logger.warning(
-            "Contenu vide ou supérieur à 50 Mo ignoré à l'archivage GED : %s",
+            "Contenu vide ou supérieur à 200 Mo ignoré à l'archivage GED : %s",
             getattr(field_file, "name", "?"),
         )
         return None

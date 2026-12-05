@@ -19,6 +19,7 @@ from apps.ged.tests.conftest import (
     code_erreur,
     creer_projet,
     creer_utilisateur,
+    generer_dwg,
     generer_pdf,
     generer_png,
     titre_pdf_reponse,
@@ -27,26 +28,27 @@ from apps.ged.validators import TAILLE_MAX_FICHIER_OCTETS
 
 pytestmark = pytest.mark.django_db
 
-CATEGORIES_6 = (
+CATEGORIES_7 = (
     CategorieDocument.PLANS,
     CategorieDocument.CONTRATS,
     CategorieDocument.RAPPORTS,
+    CategorieDocument.PV,
     CategorieDocument.ADMINISTRATIF,
     CategorieDocument.PHOTOS,
     CategorieDocument.DIVERS,
 )
 
 
-def test_depot_6_categories_et_validation_formats_et_taille(entreprise_demo, monkeypatch):
-    """Dépôt valide sur les 6 catégories + rejet format usurpé (400) + rejet > 50 Mo (413)."""
-    assert TAILLE_MAX_FICHIER_OCTETS == 50 * 1024 * 1024
+def test_depot_7_categories_et_validation_formats_et_taille(entreprise_demo, monkeypatch):
+    """Dépôt valide sur les 7 catégories + rejet format usurpé (400) + rejet > 200 Mo (413)."""
+    assert TAILLE_MAX_FICHIER_OCTETS == 200 * 1024 * 1024
 
     dg = creer_utilisateur(entreprise_demo, "DG", prenom="Moussa", nom="Diallo", is_owner=True)
     projet = creer_projet(entreprise_demo, createur=dg)
     client = client_pour(dg)
 
-    # 1. Dépôt réussi dans chacune des 6 catégories BTP
-    for idx, categorie in enumerate(CATEGORIES_6, start=1):
+    # 1. Dépôt réussi dans chacune des 7 catégories BTP (y compris PV)
+    for idx, categorie in enumerate(CATEGORIES_7, start=1):
         fichier = (
             generer_png(f"chantier_{idx}.png")
             if categorie == CategorieDocument.PHOTOS
@@ -208,6 +210,7 @@ def test_epinglage_edition_et_suppression_protegee(entreprise_demo):
     cp = creer_utilisateur(entreprise_demo, "CP", prenom="Sévérin", nom="Zran")
     ct = creer_utilisateur(entreprise_demo, "CT", prenom="Koffi", nom="Conducteur")
     projet = creer_projet(entreprise_demo, createur=ad, chef_projet=cp)
+    affecter_projet(ad, projet, RoleProjet.CHEF_PROJET)
     affecter_projet(cp, projet, RoleProjet.CHEF_PROJET)
     affecter_projet(ct, projet, RoleProjet.CONDUCTEUR_TRAVAUX)
 
@@ -302,3 +305,165 @@ def test_epinglage_edition_et_suppression_protegee(entreprise_demo):
         partage.refresh_from_db()
         assert partage.revoque is True
         assert PartageDocument.objects.filter(pk=partage.pk, revoque=True).exists()
+
+
+def test_depot_et_versioning_dwg_sur_plans_uniquement(entreprise_demo):
+    """Un fichier .dwg valide est accepté sur PLANS (v1+v2), refusé ailleurs et si usurpé."""
+    cp = creer_utilisateur(entreprise_demo, "CP", prenom="Sévérin", nom="Zran")
+    projet = creer_projet(entreprise_demo, createur=cp, chef_projet=cp)
+    affecter_projet(cp, projet, RoleProjet.CHEF_PROJET)
+    client = client_pour(cp)
+
+    # 1. Dépôt DWG valide (AC1032) dans PLANS -> 201
+    dwg_v1 = generer_dwg(b"AC1032", "plan_r0.dwg")
+    contenu_v1 = dwg_v1.read()
+    dwg_v1.seek(0)
+    rep_v1 = client.post(
+        "/api/v1/ged/documents/",
+        {
+            "projet": str(projet.pk),
+            "categorie": CategorieDocument.PLANS,
+            "nom": "Plan structure DWG",
+            "fichier": dwg_v1,
+        },
+        format="multipart",
+    )
+    assert rep_v1.status_code == 201, rep_v1.content
+    doc_dwg = rep_v1.json()
+    assert doc_dwg["version_active"]["mime_type"] == "image/vnd.dwg"
+    assert doc_dwg["version_active"]["nom_fichier"] == "plan_r0.dwg"
+
+    # 2. Téléchargement DWG -> binaire exact + Content-Type image/vnd.dwg
+    dl_dwg = client.get(f"/api/v1/ged/documents/{doc_dwg['id']}/telecharger/")
+    assert dl_dwg.status_code == 200
+    assert dl_dwg["Content-Type"].startswith("image/vnd.dwg")
+    assert b"".join(dl_dwg.streaming_content) == contenu_v1
+
+    # 3. Nouvelle version DWG (AC1027) sur le document PLANS -> 201
+    rep_v2 = client.post(
+        f"/api/v1/ged/documents/{doc_dwg['id']}/versions/",
+        {"fichier": generer_dwg(b"AC1027", "plan_r1.dwg"), "commentaire": "Indice B"},
+        format="multipart",
+    )
+    assert rep_v2.status_code == 201, rep_v2.content
+    assert rep_v2.json()["mime_type"] == "image/vnd.dwg"
+
+    # 4. Dépôt DWG refusé (400 format_fichier_non_autorise) hors PLANS (dont PV et CONTRATS)
+    for cat_interdite in (
+        CategorieDocument.PV,
+        CategorieDocument.CONTRATS,
+        CategorieDocument.RAPPORTS,
+        CategorieDocument.PHOTOS,
+    ):
+        rep_hors_plans = client.post(
+            "/api/v1/ged/documents/",
+            {
+                "projet": str(projet.pk),
+                "categorie": cat_interdite,
+                "nom": f"Tentative DWG {cat_interdite}",
+                "fichier": generer_dwg(b"AC1032", f"mauvais_{cat_interdite.lower()}.dwg"),
+            },
+            format="multipart",
+        )
+        assert rep_hors_plans.status_code == 400, rep_hors_plans.content
+        assert code_erreur(rep_hors_plans) == "format_fichier_non_autorise"
+
+    # 5. Faux .dwg (magic bytes invalides) sur PLANS -> 400 format_fichier_non_autorise
+    faux_dwg = SimpleUploadedFile("faux.dwg", b"PAS-UN-DWG-AUTOCAD", content_type="image/vnd.dwg")
+    rep_faux = client.post(
+        "/api/v1/ged/documents/",
+        {
+            "projet": str(projet.pk),
+            "categorie": CategorieDocument.PLANS,
+            "nom": "Faux DWG",
+            "fichier": faux_dwg,
+        },
+        format="multipart",
+    )
+    assert rep_faux.status_code == 400
+    assert code_erreur(rep_faux) == "format_fichier_non_autorise"
+
+    # 6. Nouvelle version .dwg refusée sur un document non-PLANS (ex. PV PDF)
+    rep_pv = client.post(
+        "/api/v1/ged/documents/",
+        {
+            "projet": str(projet.pk),
+            "categorie": CategorieDocument.PV,
+            "nom": "PV réception provisoire",
+            "fichier": generer_pdf(b"PV-V1", "pv_v1.pdf"),
+        },
+        format="multipart",
+    )
+    assert rep_pv.status_code == 201
+    rep_pv_dwg = client.post(
+        f"/api/v1/ged/documents/{rep_pv.json()['id']}/versions/",
+        {"fichier": generer_dwg(b"AC1032", "pv_v2.dwg"), "commentaire": "Tentative DWG sur PV"},
+        format="multipart",
+    )
+    assert rep_pv_dwg.status_code == 400
+    assert code_erreur(rep_pv_dwg) == "format_fichier_non_autorise"
+
+
+def test_espace_pv_permissions_et_filtrage(entreprise_demo):
+    """Catégorie PV : filtrage ?categorie=PV et matrice de droits voir/deposer/supprimer."""
+    dg = creer_utilisateur(entreprise_demo, "DG", is_owner=True)
+    cp = creer_utilisateur(entreprise_demo, "CP")
+    ct = creer_utilisateur(entreprise_demo, "CT")
+    df = creer_utilisateur(entreprise_demo, "DF")
+    mag = creer_utilisateur(entreprise_demo, "MAG")
+
+    projet = creer_projet(entreprise_demo, createur=dg, chef_projet=cp)
+    for membre, role_p in (
+        (cp, RoleProjet.CHEF_PROJET),
+        (ct, RoleProjet.CONDUCTEUR_TRAVAUX),
+        (df, RoleProjet.VISITEUR),
+        (mag, RoleProjet.VISITEUR),
+    ):
+        affecter_projet(membre, projet, role_p)
+
+    # CT peut déposer un PV (201) et consulter la liste filtrée ?categorie=PV
+    cli_ct = client_pour(ct)
+    rep_ct = cli_ct.post(
+        "/api/v1/ged/documents/",
+        {
+            "projet": str(projet.pk),
+            "categorie": CategorieDocument.PV,
+            "nom": "PV Réunion chantier #12",
+            "fichier": generer_pdf(b"PV-12", "pv_12.pdf"),
+        },
+        format="multipart",
+    )
+    assert rep_ct.status_code == 201, rep_ct.content
+    pv_id = rep_ct.json()["id"]
+
+    liste_pv = cli_ct.get(f"/api/v1/ged/documents/?projet={projet.pk}&categorie=PV").json()["results"]
+    assert [d["id"] for d in liste_pv] == [pv_id]
+
+    # CT ne peut pas supprimer le PV (403)
+    assert cli_ct.delete(f"/api/v1/ged/documents/{pv_id}/").status_code == 403
+
+    # DF voit le PV (200) mais ne peut pas déposer un nouveau PV (403)
+    cli_df = client_pour(df)
+    assert cli_df.get(f"/api/v1/ged/documents/{pv_id}/").status_code == 200
+    assert (
+        cli_df.post(
+            "/api/v1/ged/documents/",
+            {
+                "projet": str(projet.pk),
+                "categorie": CategorieDocument.PV,
+                "nom": "PV refusé DF",
+                "fichier": generer_pdf(b"DF", "df.pdf"),
+            },
+            format="multipart",
+        ).status_code
+        == 403
+    )
+
+    # MAG n'a pas accès à PV (absent de liste + 403 détail)
+    cli_mag = client_pour(mag)
+    ids_mag = [d["id"] for d in cli_mag.get(f"/api/v1/ged/documents/?projet={projet.pk}&categorie=PV").json()["results"]]
+    assert pv_id not in ids_mag
+    assert cli_mag.get(f"/api/v1/ged/documents/{pv_id}/").status_code == 403
+
+    # CP peut supprimer le PV manuel (204)
+    assert client_pour(cp).delete(f"/api/v1/ged/documents/{pv_id}/").status_code == 204

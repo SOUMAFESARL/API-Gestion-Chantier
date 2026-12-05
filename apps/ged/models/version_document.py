@@ -1,7 +1,7 @@
 """Modèle VersionDocument — Historique des révisions de fichiers (F6 MVP).
 
 Versioning sans perte : v1 -> v2... Toutes les versions sont conservées.
-Stockage clé fichier, taille max 50 Mo, formats autorisés et empreinte SHA-256.
+Stockage clé fichier, taille max 200 Mo, formats autorisés et empreinte SHA-256.
 Table d'entreprise (`ModeleEntreprise` — isolation D9).
 """
 
@@ -15,6 +15,7 @@ from django.conf import settings
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
+from apps.core.enums import CategorieDocument
 from apps.core.models import ModeleEntreprise
 from apps.entreprises.selectors import slug_courant
 from apps.ged.models.exceptions import (
@@ -24,9 +25,9 @@ from apps.ged.models.exceptions import (
 )
 from apps.ged.storage import StockageGed
 
-# Périmètre MVP F6 (§2) + compatibilité pièces jointes F2 (.doc, .xls)
-EXTENSIONS_AUTORISEES = {".pdf", ".jpg", ".jpeg", ".png", ".doc", ".docx", ".xls", ".xlsx"}
-TAILLE_MAX_OCTETS = 50 * 1024 * 1024  # 50 Mo
+# Périmètre F6 (§2) + compatibilité pièces jointes F2 (.doc, .xls) + AutoCAD Plans (.dwg)
+EXTENSIONS_AUTORISEES = {".pdf", ".jpg", ".jpeg", ".png", ".doc", ".docx", ".xls", ".xlsx", ".dwg"}
+TAILLE_MAX_OCTETS = 200 * 1024 * 1024  # 200 Mo
 
 
 def chemin_version_document(instance, filename: str) -> str:
@@ -78,7 +79,7 @@ class VersionDocument(ModeleEntreprise):
         storage=StockageGed(),
         max_length=500,
         help_text=_(
-            "Fichier physique (formats acceptés : PDF, JPG, PNG, DOC, DOCX, XLS, XLSX ; max 50 Mo)."
+            "Fichier physique (formats acceptés : PDF, DWG (Plans), JPG, PNG, DOC, DOCX, XLS, XLSX ; max 200 Mo)."
         ),
     )
     nom_fichier = models.CharField(
@@ -90,7 +91,7 @@ class VersionDocument(ModeleEntreprise):
     )
     taille = models.PositiveBigIntegerField(
         _("taille"),
-        help_text=_("Taille en octets (maximum 50 Mo)."),
+        help_text=_("Taille en octets (maximum 200 Mo)."),
     )
     mime_type = models.CharField(
         _("type MIME"),
@@ -206,12 +207,18 @@ class VersionDocument(ModeleEntreprise):
         self._valider_fichier()
 
     def _valider_fichier(self) -> None:
-        """Contrôle d'extension et de taille maximale (50 Mo)."""
+        """Contrôle d'extension, de catégorie Plans pour .dwg et de taille maximale (200 Mo)."""
         if self.fichier:
             nom_fichier = getattr(self.fichier, "name", "")
             if nom_fichier:
                 ext = Path(nom_fichier).suffix.lower()
                 if ext not in EXTENSIONS_AUTORISEES:
+                    raise FormatFichierNonAutorise()
+                if (
+                    ext == ".dwg"
+                    and self.document_id
+                    and self.document.categorie != CategorieDocument.PLANS
+                ):
                     raise FormatFichierNonAutorise()
 
             if (

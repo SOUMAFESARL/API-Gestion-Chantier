@@ -45,11 +45,13 @@ __all__ = [
 
 
 def _valider_fichier_avec_exceptions_metier(
-    fichier: Any, nom_fichier: str | None = None
+    fichier: Any,
+    nom_fichier: str | None = None,
+    categorie: str | None = None,
 ) -> dict[str, Any]:
     """Convertit les codes de validation fichier en erreurs métier HTTP adaptées (413 / 400)."""
     try:
-        return valider_fichier_ged(fichier, nom_fichier=nom_fichier)
+        return valider_fichier_ged(fichier, nom_fichier=nom_fichier, categorie=categorie)
     except ValidationError as exc:
         codes = set()
         if hasattr(exc, "error_list"):
@@ -62,6 +64,7 @@ def _valider_fichier_avec_exceptions_metier(
         if codes & {
             "extension_manquante",
             "extension_non_autorisee",
+            "extension_non_autorisee_categorie",
             "type_mime_invalide",
             "incoherence_extension_mime",
         }:
@@ -150,7 +153,9 @@ def deposer_document(
     if not projet:
         raise ValidationError(_("Un projet valide est requis pour déposer un document."))
 
-    meta = _valider_fichier_avec_exceptions_metier(fichier, nom_fichier=nom)
+    meta = _valider_fichier_avec_exceptions_metier(
+        fichier, nom_fichier=nom, categorie=categorie
+    )
     nom_fichier_propre = Path(meta["nom"]).name[:255]
     nom_final = (nom or nom_fichier_propre).strip()[:255]
 
@@ -249,7 +254,7 @@ def ajouter_version(
             }
         )
 
-    meta = _valider_fichier_avec_exceptions_metier(fichier)
+    meta = _valider_fichier_avec_exceptions_metier(fichier, categorie=document.categorie)
     nom_fichier_propre = Path(meta["nom"]).name[:255]
 
     with transaction.atomic():
@@ -470,7 +475,9 @@ def creer_document_automatique(
     if not projet:
         raise ValidationError(_("Un projet valide est requis pour le pont automatique."))
 
-    meta = _valider_fichier_avec_exceptions_metier(fichier, nom_fichier=nom)
+    meta = _valider_fichier_avec_exceptions_metier(
+        fichier, nom_fichier=nom, categorie=categorie
+    )
     nom_fichier_propre = Path(meta["nom"]).name[:255]
     nom_final = (nom or nom_fichier_propre).strip()[:255]
 

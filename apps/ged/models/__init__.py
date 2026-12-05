@@ -1,8 +1,8 @@
 """Modèles de l'application GED — Gestion Documentaire (Module 11).
 
 Entités F6 (synthèse validée + Sprint 5) :
-- Document : classeur projet, 6 catégories BTP, référence, automatique inaltérable
-- VersionDocument : historique sans perte v1 -> v2..., max 50 Mo, stockage privé, hash SHA-256
+- Document : classeur projet, 7 catégories BTP, référence, automatique inaltérable
+- VersionDocument : historique sans perte v1 -> v2..., max 200 Mo, stockage privé, hash SHA-256
 - LiaisonDocument : traçabilité des ponts automatiques F1, F2, F9
 - PartageDocument : lien temporaire externe 72 h consultable sans compte
 """

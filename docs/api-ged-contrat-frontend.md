@@ -16,7 +16,7 @@ Format d'erreur standard : `{"erreur": {"code", "message", "details", "trace_id"
 
 | Champ | Valeurs |
 |---|---|
-| `categorie` | `PLANS`, `CONTRATS`, `RAPPORTS`, `ADMINISTRATIF`, `PHOTOS`, `DIVERS` |
+| `categorie` | `PLANS`, `CONTRATS`, `RAPPORTS`, `PV`, `ADMINISTRATIF`, `PHOTOS`, `DIVERS` |
 | `origine` | `MANUEL`, `F1_CONTRAT`, `F2_RAPPORT`, `F9_BRV` |
 
 ---
@@ -82,7 +82,7 @@ Filtre automatiquement selon les affectations projet et les droits `ged.voir_<ca
 
 **Paramètres query (tous facultatifs, combinables) :**
 - `projet` : UUID du projet
-- `categorie` : `PLANS` | `CONTRATS` | `RAPPORTS` | `ADMINISTRATIF` | `PHOTOS` | `DIVERS`
+- `categorie` : `PLANS` | `CONTRATS` | `RAPPORTS` | `PV` | `ADMINISTRATIF` | `PHOTOS` | `DIVERS`
 - `origine` : `MANUEL` | `F1_CONTRAT` | `F2_RAPPORT` | `F9_BRV`
 - `est_reference` : `true` | `false`
 - `q` : recherche plein texte sur `nom`, `description`, nom de fichier
@@ -99,7 +99,7 @@ Filtre automatiquement selon les affectations projet et les droits `ged.voir_<ca
 - `description` (string, facultatif)
 - `commentaire` (string, facultatif — note v1)
 - `est_reference` (`true`/`false`, défaut `false`)
-- `fichier` (binaire, requis, ≤ 50 Mo, `.pdf .jpg .jpeg .png .doc .docx .xls .xlsx`)
+- `fichier` (binaire, requis, ≤ 200 Mo, `.pdf .jpg .jpeg .png .doc .docx .xls .xlsx` + `.dwg` sur `PLANS`)
 
 **Réponse `201` :** `DocumentGed`.
 

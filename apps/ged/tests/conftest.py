@@ -69,6 +69,14 @@ def generer_png(nom: str = "photo_chantier.png") -> SimpleUploadedFile:
     return SimpleUploadedFile(nom, _PNG_1X1, content_type="image/png")
 
 
+def generer_dwg(
+    version: bytes = b"AC1032", nom: str = "plan_architecture.dwg"
+) -> SimpleUploadedFile:
+    """Construit un en-tête binaire AutoCAD DWG valide (ex. AC1032 / AC1027)."""
+    contenu = version + b"\x00\x00\x00\x00CCD-DWG-TEST" + (b"\x00" * 48)
+    return SimpleUploadedFile(nom, contenu, content_type="image/vnd.dwg")
+
+
 def client_pour(utilisateur: Utilisateur) -> APIClient:
     """Retourne un `APIClient` authentifié via un vrai JWT (D9)."""
     jeton = emettre_jetons(utilisateur)["access"]

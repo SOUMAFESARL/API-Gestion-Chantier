@@ -184,6 +184,8 @@ def test_journal_audit_unique_et_acces_historique_ad_dg_do_cp(entreprise_demo):
     mag = creer_utilisateur(entreprise_demo, "MAG", prenom="Issa", nom="Traoré")
 
     projet = creer_projet(entreprise_demo, createur=dg, chef_projet=cp)
+    affecter_projet(ad, projet, RoleProjet.CHEF_PROJET)
+    affecter_projet(do, projet, RoleProjet.CHEF_PROJET)
     affecter_projet(cp, projet, RoleProjet.CHEF_PROJET)
     affecter_projet(ct, projet, RoleProjet.CONDUCTEUR_TRAVAUX)
     affecter_projet(mag, projet, RoleProjet.VISITEUR)

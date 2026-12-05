@@ -551,7 +551,7 @@ class Command(BaseCommand):
                 libelle=libelle,
                 description=description,
                 permissions_modules=permissions,
-                portee="ENTREPRISE",
+                portee="PROJET",
             )
             self.stdout.write(f"  Rôle personnalisé créé : {code}")
 

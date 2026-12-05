@@ -15,7 +15,8 @@ from apps.audit.services import journaliser
 from apps.core.enums import ActionAudit, StatutUtilisateur
 from apps.core.exceptions import RequeteRefusee
 from apps.core.ip_restriction import extraire_ip_client
-from apps.core.permissions import GardePermissionProjet, obtenir_portee_role
+from apps.core.droits import est_dg
+from apps.core.permissions import GardePermissionProjet
 from apps.projets.models import AffectationProjet, Projet
 from apps.projets.permissions import PeutRetirerDuProjet
 from apps.projets.serializers.affectation import (
@@ -332,9 +333,9 @@ class CollaborateursAffectablesView(APIView):
     @extend_schema(
         summary="Liste réduite des collaborateurs affectables au chantier",
         description=(
-            "Retourne la liste des collaborateurs actifs dont le rôle est à portée PROJET. "
-            "Champs limités à id, nom, role. Exclut toute information personnelle "
-            "(email, téléphone) et les rôles de portée ENTREPRISE (DG, AD, DO)."
+            "Retourne la liste des collaborateurs actifs affectables au chantier. "
+            "Champs limités à id, nom, role. Exclut uniquement le Directeur Général "
+            "(ou superuser) et toute information personnelle (email, téléphone)."
         ),
         responses={200: serializers.ListSerializer(child=serializers.DictField())},
     )
@@ -354,8 +355,7 @@ class CollaborateursAffectablesView(APIView):
 
         resultats = []
         for u in candidats:
-            portee = obtenir_portee_role(u)
-            if portee == "ENTREPRISE":
+            if u.is_superuser or est_dg(u):
                 continue
 
             role_libelle = u.role.libelle if u.role else (u.role_global or "")
@@ -401,9 +401,9 @@ def _nouveau_titulaire(utilisateur_id) -> Utilisateur:
     ).first()
     if utilisateur is None:
         raise RequeteRefusee("Collaborateur introuvable, inactif ou suspendu.")
-    if obtenir_portee_role(utilisateur) == "ENTREPRISE":
+    if utilisateur.is_superuser or est_dg(utilisateur):
         raise RequeteRefusee(
-            "Un collaborateur à portée ENTREPRISE ne peut pas être affecté à un projet."
+            "Le Directeur Général ne peut pas être affecté à un projet."
         )
     return utilisateur
 

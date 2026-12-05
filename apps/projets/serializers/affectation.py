@@ -2,8 +2,8 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.accounts.models import Utilisateur
+from apps.core.droits import est_dg
 from apps.core.enums import RoleProjet, StatutUtilisateur
-from apps.core.permissions import obtenir_portee_role
 from apps.projets.models import AffectationProjet
 from apps.projets.services.affectations import est_chef_projet, peut_gerer_chef_projet
 
@@ -257,12 +257,12 @@ class AffectationProjetCreateSerializer(serializers.Serializer):
                 code="candidat_invalide",
             )
 
-        if obtenir_portee_role(user) == "ENTREPRISE":
+        if user.is_superuser or est_dg(user):
             raise serializers.ValidationError(
                 {
                     "code": "candidat_invalide",
                     "detail": (
-                        "Un collaborateur à portée ENTREPRISE ne peut pas être affecté à un projet."
+                        "Le Directeur Général ne peut pas être affecté à un projet."
                     ),
                 },
                 code="candidat_invalide",

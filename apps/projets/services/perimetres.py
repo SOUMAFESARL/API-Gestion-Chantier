@@ -72,15 +72,18 @@ def _acces_entreprise(utilisateur) -> bool:
 
 
 def _affectations_actives(utilisateur, projet):
+    from zoneinfo import ZoneInfo
+
     from django.db.models import Q
 
     from apps.projets.models import AffectationProjet
 
-    aujourd_hui = timezone.localdate()
+    aujourd_hui = timezone.localdate(timezone=ZoneInfo("Africa/Abidjan"))
     return (
         AffectationProjet.objects.filter(
             projet=projet, utilisateur=utilisateur, est_actif=True, supprime_le__isnull=True
         )
+        .filter(Q(date_debut__isnull=True) | Q(date_debut__lte=aujourd_hui))
         .filter(Q(date_fin__isnull=True) | Q(date_fin__gte=aujourd_hui))
         .prefetch_related("perimetres")
     )

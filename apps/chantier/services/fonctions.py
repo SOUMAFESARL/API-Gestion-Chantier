@@ -30,7 +30,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
-from apps.core.droits import est_dg, permissions_du_role
+from apps.core.droits import est_dg, permissions_du_role, permissions_effectives
 
 __all__ = [
     "APPROUVER",
@@ -42,6 +42,9 @@ __all__ = [
     "affectations_actives",
     "chemins_des_cases",
     "perimetres_se_recouvrent",
+    "permissions_chantier_sur_projet",
+    "permissions_par_projet_utilisateur",
+    "projets_ids_avec_permission_chantier",
     "tient_fonction",
     "titulaire_de",
     "titulaires",
@@ -79,13 +82,88 @@ def affectations_actives(projet_id):
             projet_id=projet_id,
             est_actif=True,
             supprime_le__isnull=True,
-            date_debut__lte=jour,
             utilisateur__supprime_le__isnull=True,
             utilisateur__statut="ACTIF",
         )
+        .filter(Q(date_debut__isnull=True) | Q(date_debut__lte=jour))
         .filter(Q(date_fin__isnull=True) | Q(date_fin__gte=jour))
         .select_related("utilisateur")
     )
+
+
+def permissions_par_projet_utilisateur(user, request=None) -> dict[str, set[str]]:
+    """Retourne {str(projet_id): set[str]} selon le rôle de chaque affectation active."""
+    if not user or not getattr(user, "is_authenticated", False):
+        return {}
+    if getattr(user, "is_superuser", False) or est_dg(user):
+        return {}
+    if request is not None and hasattr(request, "_rbac_chantier_perms_par_projet"):
+        return request._rbac_chantier_perms_par_projet
+
+    from apps.core.contexte import entreprise_courante_id
+
+    if entreprise_courante_id() is None:
+        return {}
+
+    from apps.accounts.models import Role
+    from apps.projets.models import AffectationProjet
+
+    jour = _aujourdhui()
+    affectations = list(
+        AffectationProjet.objects.filter(
+            utilisateur=user,
+            est_actif=True,
+            supprime_le__isnull=True,
+            projet__supprime_le__isnull=True,
+        )
+        .filter(Q(date_debut__isnull=True) | Q(date_debut__lte=jour))
+        .filter(Q(date_fin__isnull=True) | Q(date_fin__gte=jour))
+        .values_list("projet_id", "role_projet")
+    )
+
+    codes_roles = {(code or "").upper() for _, code in affectations if code}
+    roles_map: dict[str, set[str]] = {}
+    if codes_roles:
+        for role in Role.objects.filter(est_actif=True, supprime_le__isnull=True):
+            code_u = (role.code or "").upper()
+            if code_u in codes_roles:
+                roles_map[code_u] = permissions_du_role(role)
+
+    resultat: dict[str, set[str]] = {}
+    for projet_id, role_code in affectations:
+        pid = str(projet_id)
+        perms = roles_map.get((role_code or "").upper(), set())
+        resultat.setdefault(pid, set()).update(perms)
+
+    if request is not None:
+        request._rbac_chantier_perms_par_projet = resultat
+    return resultat
+
+
+def permissions_chantier_sur_projet(user, projet_ou_id, request=None) -> set[str]:
+    """Retourne les permissions effectives de l'utilisateur sur un projet précis."""
+    if not user or not getattr(user, "is_authenticated", False):
+        return set()
+    if getattr(user, "is_superuser", False) or est_dg(user):
+        return set(permissions_effectives(user, request=request))
+    projet_id = str(getattr(projet_ou_id, "pk", projet_ou_id))
+    return permissions_par_projet_utilisateur(user, request=request).get(projet_id, set())
+
+
+def projets_ids_avec_permission_chantier(
+    user, code_permission: str, request=None
+) -> list[str]:
+    """Liste des IDs de projets actifs où l'utilisateur détient `code_permission`."""
+    if not user or not getattr(user, "is_authenticated", False):
+        return []
+    if getattr(user, "is_superuser", False) or est_dg(user):
+        return []
+    code = (code_permission or "").lower()
+    return [
+        pid
+        for pid, perms in permissions_par_projet_utilisateur(user, request=request).items()
+        if code in perms
+    ]
 
 
 @dataclass(frozen=True)

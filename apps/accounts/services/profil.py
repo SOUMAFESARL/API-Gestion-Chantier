@@ -99,12 +99,22 @@ def obtenir_donnees_profil(utilisateur: Utilisateur, request=None) -> dict:
             "couleur_primaire": getattr(entreprise, "couleur_primaire", "") or "",
         }
 
-    # 3. Permissions effectives
-    from apps.core.droits import permissions_effectives
+    # 3. Permissions effectives (plateforme + par projet actif)
+    from apps.chantier.services.fonctions import permissions_par_projet_utilisateur
+    from apps.core.droits import est_dg, permissions_effectives
 
     perms_effectives = sorted(
         permissions_effectives(utilisateur, request=request, entreprise=entreprise)
     )
+    if getattr(utilisateur, "is_superuser", False) or est_dg(utilisateur):
+        permissions_projets: dict[str, list[str]] = {}
+    else:
+        permissions_projets = {
+            pid: sorted(perms)
+            for pid, perms in permissions_par_projet_utilisateur(
+                utilisateur, request=request
+            ).items()
+        }
 
     # 4. Rôle unique & compatibilité frontend (B-02 : la base est la seule source de vérité)
     if getattr(utilisateur, "pk", None):
@@ -154,6 +164,7 @@ def obtenir_donnees_profil(utilisateur: Utilisateur, request=None) -> dict:
         "langue": utilisateur.langue,
         "entreprise": entreprise_info,
         "permissions": perms_effectives,
+        "permissions_projets": permissions_projets,
         # ENTREPRISE : tous les chantiers ; PROJET : ceux où la personne est affectée.
         "portee": obtenir_portee_role(utilisateur),
         "derniere_connexion": utilisateur.last_login.isoformat()

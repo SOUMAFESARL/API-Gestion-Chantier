@@ -153,9 +153,11 @@ class ProjetListCreateView(APIView):
                 IsAuthenticated(),
                 APermission.pour("projets.changer_statut")(),
             ]
+        from apps.chantier.permissions import PeutConsulterRapports, PeutRedigerRapports
+
         return [
             IsAuthenticated(),
-            APermission.pour("projets.lire")(),
+            (APermission.pour("projets.lire") | PeutConsulterRapports | PeutRedigerRapports)(),
         ]
 
     @extend_schema(
@@ -234,6 +236,7 @@ class ProjetListCreateView(APIView):
 
         if user and user.is_authenticated and obtenir_portee_role(user) == "PROJET":
             from apps.projets.models import AffectationProjet
+            from apps.projets.services.affectations import _aujourdhui_chantier
 
             AffectationProjet.objects.get_or_create(
                 projet=projet,
@@ -241,6 +244,7 @@ class ProjetListCreateView(APIView):
                 defaults={
                     "est_actif": True,
                     "role_projet": role_par_defaut(user),
+                    "date_debut": _aujourdhui_chantier(),
                     "cree_par": user,
                 },
             )
@@ -275,8 +279,17 @@ class ProjetDetailView(APIView):
                 IsAuthenticated(),
                 GardePermissionProjet.pour("projets.ecrire")(),
             ]
-        # Pour GET et PATCH : GardePermissionProjet.pour("projets.lire") vérifie l'accès au chantier,
-        # puis _modifier vérifie les permissions fines (ecrire, changer_statut, resilier_archiver).
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            from apps.chantier.permissions import PeutConsulterRapports, PeutRedigerRapports
+
+            return [
+                IsAuthenticated(),
+                (
+                    GardePermissionProjet.pour("projets.lire")
+                    | PeutConsulterRapports
+                    | PeutRedigerRapports
+                )(),
+            ]
         return [
             IsAuthenticated(),
             GardePermissionProjet.pour("projets.lire")(),

@@ -17,9 +17,11 @@ from apps.chantier.services.fonctions import (
     REDIGER,
     VALIDER,
     chemins_des_cases,
+    projets_ids_avec_permission_chantier,
     titulaire_de,
     titulaires,
 )
+from apps.core.droits import est_dg
 from apps.chantier.services.journal import (
     aujourdhui,
     cases_du_journal,
@@ -197,7 +199,9 @@ def contexte_projet(
     aucune_date_arbre = all(f.date_debut_prevue is None for f in cases.feuilles.values())
 
     charges_lots, charges_activites = [], []
-    sections = list(SECTIONS_UNIFIEES) if cases.feuilles else []
+    sections = ["MATERIAUX", "LIVRAISONS", "EQUIPEMENTS"]
+    if cases.feuilles:
+        sections.insert(0, "AVANCEMENT")
 
     for id_groupe, groupe in cases.groupes.items():
         mode = cases.mode(groupe)
@@ -942,6 +946,7 @@ def document(
             "projet_nom": contexte["projet"]["nom"],
             "projet_reference": contexte["projet"]["reference"],
             "redacteur_nom": nom(r.auteur),
+            "redacteur_id": str(r.auteur_id) if r.auteur_id else None,
         },
         "lots": lots,
         "statut": statut_journal(journal),
@@ -1049,6 +1054,7 @@ def entree_manquante(projet, jour, contexte, *, dernier=None, relance_le=None, r
             "projet_nom": projet.nom,
             "projet_reference": projet.reference,
             "redacteur_nom": ctx["projet"]["redacteur_nom"],
+            "redacteur_id": str(redacteur.pk) if redacteur else None,
         },
         "lots": ctx["lots"],
         "statut": "NON_SOUMIS",
@@ -1070,12 +1076,20 @@ def entree_manquante(projet, jour, contexte, *, dernier=None, relance_le=None, r
 def journal_periode(request, debut, fin, *, projet_id=None, brouillons_visibles=True):
     """Les lignes du journal sur `[debut, fin]`, rapports manquants sur jours ouvrés compris."""
     lecteur = request.user.id if brouillons_visibles else None
+    a_lecture_globale = getattr(request.user, "is_superuser", False) or est_dg(request.user)
+    projets_lecture = set(
+        projets_ids_avec_permission_chantier(request.user, "chantier.lire", request=request)
+    )
     projets = list(
         projets_visibles(request).filter(statut__in=["EN_COURS", "EN_RETARD", "CRITIQUE"])
     )
     if projet_id:
         projets = [p for p in projets if str(p.pk) == str(projet_id)]
     qs = journaux_visibles(request).filter(rapport__date_rapport__range=[debut, fin])
+    if not a_lecture_globale:
+        qs = qs.filter(
+            Q(rapport__projet_id__in=projets_lecture) | Q(rapport__auteur=request.user)
+        )
     if projet_id:
         qs = qs.filter(rapport__projet_id=projet_id)
     rapports = list(qs)
@@ -1090,10 +1104,18 @@ def journal_periode(request, debut, fin, *, projet_id=None, brouillons_visibles=
     for projet in projets:
         arbres_cache[projet.id] = charger_arbre(projet)
         cal_arbre = _calendrier_autour_arbre(arbres_cache[projet.id], fin)
-        attendus = [
-            (t.utilisateur, contexte_projet(projet, fin, chemins=t.chemins, auteur=t.utilisateur))
-            for t in titulaires(projet, REDIGER)
-        ] or [(None, contexte_projet(projet, fin))]
+        tous_titulaires = titulaires(projet, REDIGER)
+        if a_lecture_globale or str(projet.pk) in projets_lecture:
+            attendus = [
+                (t.utilisateur, contexte_projet(projet, fin, chemins=t.chemins, auteur=t.utilisateur))
+                for t in tous_titulaires
+            ] or [(None, contexte_projet(projet, fin))]
+        else:
+            attendus = [
+                (t.utilisateur, contexte_projet(projet, fin, chemins=t.chemins, auteur=t.utilisateur))
+                for t in tous_titulaires
+                if t.utilisateur.pk == request.user.pk
+            ]
         premier = max(debut, premier_jour_rapport(projet))
         dernier = min(fin, aujourdhui(), projet.date_fin_reelle or fin)
         for offset in range(max(0, (dernier - premier).days + 1)):

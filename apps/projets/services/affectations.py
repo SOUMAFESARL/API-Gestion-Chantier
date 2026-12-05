@@ -26,8 +26,13 @@ from apps.core.exceptions import (
     ErreurConflit,
     RequeteRefusee,
 )
-from apps.core.permissions import obtenir_portee_role
 from apps.projets.models import AffectationProjet, Element, Projet
+
+
+def _aujourdhui_chantier():
+    from zoneinfo import ZoneInfo
+
+    return timezone.localdate(timezone=ZoneInfo("Africa/Abidjan"))
 
 
 def verifier_affectable(utilisateur: Utilisateur | None) -> None:
@@ -48,16 +53,17 @@ def verifier_affectable(utilisateur: Utilisateur | None) -> None:
 def peut_gerer_chef_projet(utilisateur, request=None) -> bool:
     """Qui peut retirer, désactiver, rétrograder ou nommer un chef de projet.
 
-    Décision du 22/10/2026 : le chef de projet est protégé. Seuls le DG et les rôles de
-    portée ENTREPRISE qui détiennent `projets.affecter_membres` y touchent ; un conducteur
-    de travaux, même affecté au chantier, ne le peut pas.
+    Seuls le DG et les profils habilités à affecter des membres ET à gérer les
+    collaborateurs ou créer des projets y touchent ; un conducteur de travaux,
+    même affecté au chantier, ne le peut pas.
     """
     if not utilisateur or not getattr(utilisateur, "is_authenticated", False):
         return False
     if utilisateur.is_superuser or est_dg(utilisateur):
         return True
-    return obtenir_portee_role(utilisateur) == "ENTREPRISE" and a_permission(
-        utilisateur, "projets.affecter_membres", request=request
+    return a_permission(utilisateur, "projets.affecter_membres", request=request) and (
+        a_permission(utilisateur, "administration.collaborateurs_gerer", request=request)
+        or a_permission(utilisateur, "projets.creer", request=request)
     )
 
 
@@ -98,7 +104,7 @@ def titulaires_en_cours(projet, code_role):
             est_actif=True,
             supprime_le__isnull=True,
         )
-        .filter(Q(date_fin__isnull=True) | Q(date_fin__gte=timezone.localdate()))
+        .filter(Q(date_fin__isnull=True) | Q(date_fin__gte=_aujourdhui_chantier()))
         .select_related("utilisateur")
     )
 
@@ -283,7 +289,7 @@ def affecter_collaborateur_projet(
     if date_debut and date_fin and date_fin < date_debut:
         raise ValidationError(_("La date de fin ne peut pas être antérieure à la date de début."))
 
-    date_debut_effective = date_debut or timezone.now().date()
+    date_debut_effective = date_debut or _aujourdhui_chantier()
     perimetres = resoudre_perimetres(projet, perimetres_ids)
     verifier_role_unique(projet, utilisateur, role_projet)
 
@@ -367,7 +373,7 @@ def remplacer_titulaire(
     role = role_de(role_projet)
     if role is None:
         raise RequeteRefusee("Le rôle de projet spécifié n'est pas valide.")
-    jour = date_changement or timezone.localdate()
+    jour = date_changement or _aujourdhui_chantier()
     titulaires = titulaires_en_cours(projet, role.code).select_for_update(of=("self",))
     if affectation_remplacee_id:
         ancien = titulaires.filter(pk=affectation_remplacee_id).first()

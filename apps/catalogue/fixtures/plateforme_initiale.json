@@ -1835,7 +1835,7 @@
    "libelle": "Directeur des Opérations",
    "description": "Pilotage opérationnel multi-chantiers et coordination des équipes techniques",
    "est_actif": true,
-   "portee": "ENTREPRISE",
+   "portee": "PROJET",
    "unique_par_projet": false
   }
  },
@@ -1852,7 +1852,7 @@
    "libelle": "Administrateur",
    "description": "Paramétrage de l'organisation, administration technique et gestion des utilisateurs",
    "est_actif": true,
-   "portee": "ENTREPRISE",
+   "portee": "PROJET",
    "unique_par_projet": false
   }
  },
@@ -1937,7 +1937,7 @@
    "libelle": "Directeur Général / PDG",
    "description": "Supervision globale, décisions stratégiques et vision consolidée de tous les projets",
    "est_actif": true,
-   "portee": "ENTREPRISE",
+   "portee": "PROJET",
    "unique_par_projet": false
   }
  },

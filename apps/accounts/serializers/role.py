@@ -336,7 +336,7 @@ class RoleCreationSerializer(serializers.Serializer):
     libelle = serializers.CharField(max_length=100)
     description = serializers.CharField(required=False, allow_blank=True, default="")
     portee = serializers.ChoiceField(
-        choices=["ENTREPRISE", "PROJET"],
+        choices=["PROJET"],
         required=False,
         default="PROJET",
     )
@@ -375,7 +375,7 @@ class RoleModificationSerializer(serializers.Serializer):
     libelle = serializers.CharField(max_length=100, required=False)
     description = serializers.CharField(required=False, allow_blank=True)
     portee = serializers.ChoiceField(
-        choices=["ENTREPRISE", "PROJET"],
+        choices=["PROJET"],
         required=False,
     )
     unique_par_projet = serializers.BooleanField(required=False)

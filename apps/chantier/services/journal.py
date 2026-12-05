@@ -181,11 +181,13 @@ class CasesDuJournal:
                 if chemins and not any(feuille.chemin.startswith(c) for c in chemins):
                     continue
                 if jour is not None:
-                    # Règle stricte : date_debut ET date_fin renseignées
-                    # ET date_debut <= jour <= date_fin
-                    if not (feuille.date_debut_prevue and feuille.date_fin_prevue):
-                        continue
-                    if not (feuille.date_debut_prevue <= jour <= feuille.date_fin_prevue):
+                    # Toute tâche démarrée, en retard non clôturée, ou sans dates reste ouverte ;
+                    # seules les tâches strictement futures non commencées sont écartées.
+                    if (
+                        feuille.date_debut_prevue is not None
+                        and feuille.date_debut_prevue > jour
+                        and not self.arbre.commence(feuille)
+                    ):
                         continue
             else:
                 if chemins and not any(feuille.chemin.startswith(c) for c in chemins):
@@ -1030,6 +1032,7 @@ def verrouiller(journal):
 def enregistrer(journal, utilisateur, data):
     rapport = journal.rapport
     verifier_auteur(rapport, utilisateur)
+    verifier_fonction(rapport.projet, utilisateur, REDIGER)
     if rapport.statut not in (StatutRapport.BROUILLON, StatutRapport.REJETE):
         raise RapportNonModifiable("Un rapport soumis ne peut plus être modifié.")
     verifier_jour(rapport.date_rapport, statut_actuel=rapport.statut)

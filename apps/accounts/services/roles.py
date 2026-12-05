@@ -522,7 +522,7 @@ def appliquer_modeles_roles() -> list[Role]:
                 (m.code or "").upper(),
                 m.libelle,
                 m.description,
-                getattr(m, "portee", "PROJET") or "PROJET",
+                "PROJET",
                 {mrm.module_code.lower() for mrm in m.modules_plafonds.all()},
                 bool(getattr(m, "unique_par_projet", False)),
             )
@@ -536,7 +536,7 @@ def appliquer_modeles_roles() -> list[Role]:
                 code.upper(),
                 libelle,
                 description,
-                "ENTREPRISE" if code.upper() in {"DG", "AD", "DO"} else "PROJET",
+                "PROJET",
                 set(),
                 code.upper() in {"CP", "CC"},
             )
@@ -610,7 +610,7 @@ def creer_role(
             code=code,
             libelle=libelle.strip(),
             description=description.strip(),
-            portee=portee,
+            portee="PROJET",
             unique_par_projet=unique_par_projet,
             est_systeme=False,
             est_actif=True,
@@ -669,7 +669,7 @@ def modifier_role(
         if description is not None:
             role.description = description.strip()
         if portee is not None:
-            role.portee = portee
+            role.portee = "PROJET"
         if unique_par_projet is not None:
             role.unique_par_projet = unique_par_projet
         role.save()

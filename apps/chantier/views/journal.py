@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import timedelta
 
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
@@ -19,6 +20,8 @@ from apps.chantier.permissions import (
     PeutRedigerRapports,
     PeutValiderRapports,
 )
+from apps.chantier.services.fonctions import projets_ids_avec_permission_chantier
+from apps.core.droits import est_dg
 from apps.chantier.selectors.journal import (
     document,
     existant,
@@ -62,8 +65,19 @@ def filtres(request):
     return serializer.validated_data
 
 
+def _filtrer_selon_lecture(request, qs):
+    user = request.user
+    if getattr(user, "is_superuser", False) or est_dg(user):
+        return qs
+    projets_lecture = projets_ids_avec_permission_chantier(
+        user, "chantier.lire", request=request
+    )
+    return qs.filter(Q(rapport__projet_id__in=projets_lecture) | Q(rapport__auteur=user))
+
+
 def charger_journal(request, pk):
-    return get_object_or_404(pour_auteur(journaux_visibles(request), request.user), rapport_id=pk)
+    qs = _filtrer_selon_lecture(request, pour_auteur(journaux_visibles(request), request.user))
+    return get_object_or_404(qs, rapport_id=pk)
 
 
 def charge_autorisee(request, charge):
@@ -93,7 +107,9 @@ class JournalRapportsView(APIView):
     def get_permissions(self):
         return [
             IsAuthenticated(),
-            PeutRedigerRapports() if self.request.method == "POST" else PeutConsulterRapports(),
+            PeutRedigerRapports()
+            if self.request.method == "POST"
+            else (PeutConsulterRapports | PeutRedigerRapports)(),
         ]
 
     @extend_schema(
@@ -106,7 +122,9 @@ class JournalRapportsView(APIView):
     def get(self, request):
         params = filtres(request)
         qs = filtre_journaux(
-            pour_auteur(journaux_visibles(request), request.user), params, request.user
+            _filtrer_selon_lecture(request, pour_auteur(journaux_visibles(request), request.user)),
+            params,
+            request.user,
         )
         qs = qs.defer("saisie", "photographie").prefetch_related(None)
         jour_cible = params.get("date") or aujourdhui()
@@ -162,7 +180,7 @@ class JournalRapportsView(APIView):
 
 
 class JournalPreparationView(APIView):
-    permission_classes = [IsAuthenticated, PeutConsulterRapports]
+    permission_classes = [IsAuthenticated, PeutRedigerRapports | PeutConsulterRapports]
 
     @extend_schema(
         tags=["Journal de chantier"],
@@ -266,7 +284,7 @@ class JournalRapportDetailView(APIView):
     def get_permissions(self):
         return [
             IsAuthenticated(),
-            PeutConsulterRapports()
+            (PeutConsulterRapports | PeutRedigerRapports)()
             if self.request.method in ("GET", "HEAD", "OPTIONS")
             else PeutRedigerRapports(),
         ]
@@ -417,7 +435,7 @@ class JournalAlertesView(APIView):
 
 
 class JournalNotificationsView(APIView):
-    permission_classes = [IsAuthenticated, PeutConsulterRapports]
+    permission_classes = [IsAuthenticated, PeutConsulterRapports | PeutRedigerRapports]
 
     @extend_schema(
         tags=["Journal de chantier"],
@@ -430,7 +448,7 @@ class JournalNotificationsView(APIView):
         qs = (
             AlerteJournal.objects.filter(
                 destinataires=request.user,
-                journal_id__in=journaux_visibles(request).values("id"),
+                journal_id__in=_filtrer_selon_lecture(request, journaux_visibles(request)).values("id"),
             )
             .select_related("journal")
             .order_by("-cree_le")
@@ -453,7 +471,7 @@ class JournalNotificationsView(APIView):
 
 
 class JournalView(APIView):
-    permission_classes = [IsAuthenticated, PeutConsulterRapports]
+    permission_classes = [IsAuthenticated, PeutConsulterRapports | PeutRedigerRapports]
 
     @extend_schema(
         tags=["Journal de chantier"],

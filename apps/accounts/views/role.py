@@ -5,7 +5,6 @@ from django.shortcuts import get_object_or_404
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
-from rest_framework.exceptions import PermissionDenied
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -152,7 +151,7 @@ class RoleListCreateView(APIView):
                 libelle=serializer.validated_data["libelle"],
                 description=serializer.validated_data.get("description", ""),
                 permissions_modules=perms_input,
-                portee=serializer.validated_data.get("portee", "PROJET"),
+                portee="PROJET",
                 cree_par=request.user,
                 unique_par_projet=serializer.validated_data.get("unique_par_projet", False),
             )
@@ -218,48 +217,6 @@ class RoleDetailUpdateView(APIView):
         serializer = RoleModificationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        nouvelle_portee = serializer.validated_data.get("portee")
-        if nouvelle_portee is not None:
-            if not est_dg(request.user):
-                raise PermissionDenied(
-                    _("Seul le Directeur Général peut modifier la portée d'un rôle.")
-                )
-            if role.code in (RoleGlobal.DIRECTEUR_GENERAL, "DG"):
-                raise PermissionDenied(
-                    _("La portée du rôle Directeur Général ne peut pas être modifiée.")
-                )
-            if nouvelle_portee != role.portee:
-                confirmer = serializer.validated_data.get("confirmer", False)
-                if not confirmer:
-                    from apps.accounts.models import Utilisateur
-                    from apps.core.enums import StatutUtilisateur
-                    personnes_touchees = Utilisateur.objects.filter(
-                        role=role,
-                        statut=StatutUtilisateur.ACTIF,
-                        supprime_le__isnull=True,
-                    ).count()
-                    message = _("Confirmation requise pour le changement de portée.")
-                    # Les clés à la racine restent (test d'acceptation lot2/D-03 et clients
-                    # existants) ; `erreur` est le format du produit, le seul que le frontend lit.
-                    return Response(
-                        {
-                            "code": "confirmation_requise",
-                            "personnes_touchees": personnes_touchees,
-                            "message": message,
-                            "erreur": {
-                                "code": "confirmation_requise",
-                                "message": str(message),
-                                "details": {"personnes_touchees": personnes_touchees},
-                            },
-                        },
-                        status=status.HTTP_409_CONFLICT,
-                    )
-                if nouvelle_portee == "ENTREPRISE":
-                    from apps.accounts.models import Utilisateur
-                    from apps.projets.models import AffectationProjet
-                    users_with_role = Utilisateur.objects.filter(role=role, supprime_le__isnull=True)
-                    AffectationProjet.objects.filter(utilisateur__in=users_with_role, est_actif=True).update(est_actif=False)
-
         perms_input = (
             serializer.validated_data.get("permissions")
             if "permissions" in request.data
@@ -272,7 +229,7 @@ class RoleDetailUpdateView(APIView):
                 libelle=serializer.validated_data.get("libelle"),
                 description=serializer.validated_data.get("description"),
                 permissions_modules=perms_input,
-                portee=nouvelle_portee,
+                portee="PROJET",
                 modifie_par=request.user,
                 unique_par_projet=serializer.validated_data.get("unique_par_projet"),
             )
@@ -413,7 +370,7 @@ class ParametresRoleListCreateView(APIView):
                 libelle=serializer.validated_data["libelle"],
                 description=serializer.validated_data.get("description", ""),
                 permissions_modules=perms_input,
-                portee=serializer.validated_data.get("portee", "PROJET"),
+                portee="PROJET",
                 cree_par=request.user,
                 unique_par_projet=serializer.validated_data.get("unique_par_projet", False),
             )
@@ -479,48 +436,6 @@ class ParametresRoleDetailUpdateView(APIView):
         serializer = RoleModificationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        nouvelle_portee = serializer.validated_data.get("portee")
-        if nouvelle_portee is not None:
-            if not est_dg(request.user):
-                raise PermissionDenied(
-                    _("Seul le Directeur Général peut modifier la portée d'un rôle.")
-                )
-            if role.code in (RoleGlobal.DIRECTEUR_GENERAL, "DG"):
-                raise PermissionDenied(
-                    _("La portée du rôle Directeur Général ne peut pas être modifiée.")
-                )
-            if nouvelle_portee != role.portee:
-                confirmer = serializer.validated_data.get("confirmer", False)
-                if not confirmer:
-                    from apps.accounts.models import Utilisateur
-                    from apps.core.enums import StatutUtilisateur
-                    personnes_touchees = Utilisateur.objects.filter(
-                        role=role,
-                        statut=StatutUtilisateur.ACTIF,
-                        supprime_le__isnull=True,
-                    ).count()
-                    message = _("Confirmation requise pour le changement de portée.")
-                    # Les clés à la racine restent (test d'acceptation lot2/D-03 et clients
-                    # existants) ; `erreur` est le format du produit, le seul que le frontend lit.
-                    return Response(
-                        {
-                            "code": "confirmation_requise",
-                            "personnes_touchees": personnes_touchees,
-                            "message": message,
-                            "erreur": {
-                                "code": "confirmation_requise",
-                                "message": str(message),
-                                "details": {"personnes_touchees": personnes_touchees},
-                            },
-                        },
-                        status=status.HTTP_409_CONFLICT,
-                    )
-                if nouvelle_portee == "ENTREPRISE":
-                    from apps.accounts.models import Utilisateur
-                    from apps.projets.models import AffectationProjet
-                    users_with_role = Utilisateur.objects.filter(role=role, supprime_le__isnull=True)
-                    AffectationProjet.objects.filter(utilisateur__in=users_with_role, est_actif=True).update(est_actif=False)
-
         perms_input = (
             serializer.validated_data.get("permissions")
             if "permissions" in request.data
@@ -533,7 +448,7 @@ class ParametresRoleDetailUpdateView(APIView):
                 libelle=serializer.validated_data.get("libelle"),
                 description=serializer.validated_data.get("description"),
                 permissions_modules=perms_input,
-                portee=nouvelle_portee,
+                portee="PROJET",
                 modifie_par=request.user,
                 unique_par_projet=serializer.validated_data.get("unique_par_projet"),
             )

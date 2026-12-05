@@ -722,12 +722,11 @@ def propager_roles_systeme(acteur=None) -> dict:
                         )
 
                     # 3. Création du rôle système manquant
-                    portee_role = getattr(modele, "portee", "PROJET") or "PROJET"
                     nouveau_role = Role.objects.create(
                         code=modele.code,
                         libelle=modele.libelle,
                         description=modele.description,
-                        portee=portee_role,
+                        portee="PROJET",
                         unique_par_projet=bool(getattr(modele, "unique_par_projet", False)),
                         est_systeme=True,
                         est_actif=True,

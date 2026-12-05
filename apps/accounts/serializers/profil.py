@@ -56,6 +56,12 @@ class ProfilDetailResponseSerializer(serializers.Serializer):
         child=serializers.CharField(), read_only=True,
         help_text="Codes des permissions effectives (ex. projets.voir_montants).",
     )
+    permissions_projets = serializers.DictField(
+        child=serializers.ListField(child=serializers.CharField()),
+        read_only=True,
+        required=False,
+        help_text="Permissions effectives du rôle d'affectation par projet actif.",
+    )
     portee = serializers.ChoiceField(
         choices=["ENTREPRISE", "PROJET"], read_only=True,
         help_text="ENTREPRISE : tous les chantiers ; PROJET : ceux où la personne est affectée.",

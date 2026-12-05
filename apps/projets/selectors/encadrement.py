@@ -168,15 +168,16 @@ def chefs_chantier_affectations(projet) -> list[AffectationProjet]:
 
 
 def autres_membres_affectations(projet) -> list[AffectationProjet]:
-    """Les affectations actives hors CP, CT et CC — VI ou tout autre rôle de portée Projet."""
+    """Les affectations actives hors encadrement principal — VI, 2e CP ou tout autre rôle."""
     encadrement = {
-        RoleProjet.CHEF_PROJET,
         RoleProjet.CONDUCTEUR_TRAVAUX,
         RoleProjet.CHEF_CHANTIER,
     }
     membres, vus = [], set()
     for affectation in affectations_en_cours(projet):
         role = affectation.role_projet
+        if role == RoleProjet.CHEF_PROJET and affectation.utilisateur_id == projet.chef_projet_id:
+            continue
         if role not in encadrement and affectation.utilisateur_id not in vus:
             membres.append(affectation)
             vus.add(affectation.utilisateur_id)

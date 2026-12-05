@@ -10,6 +10,8 @@ serveur à chaque requête : un utilisateur qui modifie l'URL à la main
 reçoit un 403, sans aucune donnée.
 """
 
+from django.db.models import Q
+from django.utils import timezone
 from rest_framework import permissions
 
 from apps.core.enums import RoleGlobal
@@ -30,36 +32,25 @@ __all__ = [
 ]
 
 
+def _aujourdhui_chantier():
+    from zoneinfo import ZoneInfo
+
+    return timezone.localdate(timezone=ZoneInfo("Africa/Abidjan"))
+
+
 def obtenir_portee_role(user) -> str:
-    """Règle B-11 & D-01 : Lit la portée effective du rôle à chaque requête."""
+    """Seuls SuperAdmin et Directeur Général ont une vue globale entreprise ; tous les rôles métier sont affectés aux projets."""
     if not user or not user.is_authenticated:
         return "PROJET"
     from apps.core.droits import est_dg
     if user.is_superuser or est_dg(user):
         return "ENTREPRISE"
-
-    from django.apps import apps as registre
-    try:
-        Role = registre.get_model("accounts", "Role")
-    except LookupError:
-        return "PROJET"
-
-    role = None
-    if getattr(user, "role_id", None):
-        role = Role.objects.filter(pk=user.role_id, supprime_le__isnull=True).first()
-    if not role:
-        role = getattr(user, "role", None)
-    if not role and getattr(user, "role_global", None):
-        role = Role.objects.filter(code=user.role_global, supprime_le__isnull=True).first()
-
-    if role:
-        return getattr(role, "portee", "PROJET") or "PROJET"
     return "PROJET"
 
 
 def obtenir_projets_ids_actifs_utilisateur(user, request=None) -> list:
-    """Récupère et met en cache sur request la liste des IDs de projets affectés ou gérés."""
-    if not user or not user.is_authenticated:
+    """Récupère et met en cache sur request la liste des IDs de projets affectés et en vigueur."""
+    if not user or not getattr(user, "is_authenticated", False):
         return []
     if request and hasattr(request, "_rbac_projets_ids_actifs"):
         return request._rbac_projets_ids_actifs
@@ -71,11 +62,16 @@ def obtenir_projets_ids_actifs_utilisateur(user, request=None) -> list:
     except LookupError:
         return []
 
-    # 1. Projets issus d'affectations actives exclusivement (Règles D-01, D-08, E-05)
+    jour = _aujourdhui_chantier()
     projets_ids = list(
         AffectationProjet.objects.filter(
-            utilisateur=user, est_actif=True, supprime_le__isnull=True
-        ).values_list("projet_id", flat=True)
+            utilisateur=user,
+            est_actif=True,
+            supprime_le__isnull=True,
+        )
+        .filter(Q(date_debut__isnull=True) | Q(date_debut__lte=jour))
+        .filter(Q(date_fin__isnull=True) | Q(date_fin__gte=jour))
+        .values_list("projet_id", flat=True)
     )
 
     if request:

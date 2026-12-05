@@ -1,5 +1,6 @@
 """Vues pour l'application chantier — gestion des rapports journaliers."""
 
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -24,11 +25,13 @@ from apps.chantier.serializers.rapport_journalier import (
     RapportRejetSerializer,
     RapportValidationSerializer,
 )
+from apps.chantier.services.fonctions import projets_ids_avec_permission_chantier
 from apps.chantier.services.rapport_journalier import (
     rejeter_rapport_journalier,
     soumettre_rapport_journalier,
     valider_rapport_journalier,
 )
+from apps.core.droits import est_dg
 from apps.core.pagination import PaginationStandard
 from apps.core.permissions import filtrer_queryset_par_affectations
 
@@ -49,7 +52,7 @@ class RapportListCreateView(APIView):
     def get_permissions(self):
         if self.request.method == "POST":
             return [IsAuthenticated(), PeutRedigerRapports()]
-        return [IsAuthenticated(), PeutConsulterRapports()]
+        return [IsAuthenticated(), (PeutConsulterRapports | PeutRedigerRapports)()]
 
     @extend_schema(
         summary="Lister les rapports de chantier",
@@ -61,6 +64,11 @@ class RapportListCreateView(APIView):
         qs = filtrer_queryset_par_affectations(
             qs, request.user, champ_projet="projet_id", request=request
         )
+        if not (getattr(request.user, "is_superuser", False) or est_dg(request.user)):
+            projets_lecture = projets_ids_avec_permission_chantier(
+                request.user, "chantier.lire", request=request
+            )
+            qs = qs.filter(Q(projet_id__in=projets_lecture) | Q(auteur=request.user))
         filtre = RapportJournalierFilter(request.GET, queryset=qs)
         paginatrice = PaginationStandard()
         page = paginatrice.paginate_queryset(filtre.qs, request, view=self)
@@ -91,7 +99,7 @@ class RapportDetailView(APIView):
     def get_permissions(self):
         if self.request.method == "PATCH":
             return [IsAuthenticated(), PeutRedigerRapports()]
-        return [IsAuthenticated(), PeutConsulterRapports()]
+        return [IsAuthenticated(), (PeutConsulterRapports | PeutRedigerRapports)()]
 
     @extend_schema(
         summary="Détail complet d'un rapport de chantier",
@@ -105,6 +113,14 @@ class RapportDetailView(APIView):
             pk=pk,
         )
         self.check_object_permissions(request, rapport)
+        if not (getattr(request.user, "is_superuser", False) or est_dg(request.user)):
+            projets_lecture = projets_ids_avec_permission_chantier(
+                request.user, "chantier.lire", request=request
+            )
+            if str(rapport.projet_id) not in projets_lecture and rapport.auteur_id != request.user.id:
+                from rest_framework.exceptions import PermissionDenied
+
+                raise PermissionDenied("Vous n'avez pas la permission de consulter ce rapport.")
         return Response(RapportJournalierDetailSerializer(rapport).data, status=status.HTTP_200_OK)
 
     @extend_schema(

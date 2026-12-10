@@ -319,7 +319,7 @@ class ProjetCreationSerializer(serializers.Serializer):
     reference = serializers.CharField(max_length=30, required=False, allow_blank=True, default="")
     nom = serializers.CharField(max_length=200)
     nature_projet = serializers.ChoiceField(
-        choices=NatureProjet.choices, required=False, allow_blank=True
+        choices=NatureProjet.choices, required=True, allow_blank=False
     )
     # Un code des référentiels (plateforme + entreprise) — voir `validate_type_projet`.
     type_projet = serializers.CharField(

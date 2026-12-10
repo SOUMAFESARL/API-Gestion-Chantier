@@ -149,7 +149,7 @@ class ProjetPostSerializer(ProjetCreationSerializer):
     nature_projet = serializers.ChoiceField(
         choices=NatureProjet.choices,
         required=False,
-        allow_blank=True,
+        allow_blank=False,
         help_text="Type de projet : PUBLIC (Projet public) ou PRIVE (Projet privé).",
     )
     type_projet = serializers.CharField(
@@ -184,6 +184,10 @@ class ProjetPostSerializer(ProjetCreationSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        if self.instance is None and not attrs.get("nature_projet"):
+            raise serializers.ValidationError(
+                {"nature_projet": _("Choisissez si le chantier est public ou privé.")}
+            )
         debut = attrs.get("date_debut_reelle", getattr(self.instance, "date_debut_reelle", None))
         fin = attrs.get("date_fin_reelle", getattr(self.instance, "date_fin_reelle", None))
         if debut is not None and fin is not None and fin < debut:

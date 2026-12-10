@@ -27,6 +27,8 @@ MODULES_PAR_CHEMIN: tuple[tuple[str, str], ...] = (
     ("apps.chantier.", "chantier"),
     ("apps.tiers.", "tiers"),
     ("apps.ged.", "ged"),
+    ("apps.stock.", "stock"),
+    ("apps.etudes.", "etudes"),
 )
 
 

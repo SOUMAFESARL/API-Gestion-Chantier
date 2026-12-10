@@ -18,11 +18,13 @@ from django.utils.translation import gettext_lazy as _
 from apps.core.models import ModeleBase
 
 __all__ = [
+    "CATEGORIES_PHOTOS_INITIALES",
     "FONCTIONS_EQUIPE_INITIALES",
     "CategorieReferentiel",
     "ReferentielPlateforme",
     "cle_comparaison",
     "code_depuis_libelle",
+    "ensemencer_categories_photos",
     "ensemencer_fonctions_equipe",
 ]
 
@@ -32,27 +34,80 @@ class CategorieReferentiel(models.TextChoices):
     LOT = "LOT", _("Nom de lot")  # plus exposée : voir la liste « Lots » du découpage
     MODE_EXECUTION = "MODE_EXECUTION", _("Mode d'exécution")
     FONCTION_EQUIPE = "FONCTION_EQUIPE", _("Fonction / métier de chantier")
+    CATEGORIE_PHOTO = "CATEGORIE_PHOTO", _("Catégorie de photo de chantier")
+
+
+CATEGORIES_PHOTOS_INITIALES: tuple[tuple[str, str, str], ...] = (
+    ("Suivi chantier", "AVANCEMENT_TRAVAUX", "Avancement travaux"),
+    ("Suivi chantier", "ETAT_DES_LIEUX", "État des lieux / Avant-Après"),
+    ("Qualité & Sécurité", "SECURITE_HSE", "Sécurité / HSE"),
+    ("Qualité & Sécurité", "NON_CONFORMITE", "Non-conformité / Défaut"),
+    ("Logistique", "LIVRAISON_MATERIAUX", "Livraison / Matériaux"),
+    ("Clôture", "RECEPTION_FINITIONS", "Réception / Finitions"),
+    ("Incidents", "SINISTRE_INCIDENT", "Sinistre / Incident"),
+    ("Général", "AUTRE", "Autre"),
+)
 
 
 FONCTIONS_EQUIPE_INITIALES: tuple[tuple[str, str, str], ...] = (
+    # 1. Qualification générale
     ("Qualification générale", "OUVRIER_QUALIFIE", "Ouvrier qualifié"),
     ("Qualification générale", "OUVRIER", "Ouvrier"),
     ("Qualification générale", "MANOEUVRE", "Manœuvre"),
     ("Qualification générale", "APPRENTI", "Apprenti"),
-    ("Gros œuvre", "MACON", "Maçon"),
-    ("Gros œuvre", "FERRAILLEUR", "Ferrailleur"),
-    ("Gros œuvre", "COFFREUR", "Coffreur"),
-    ("Gros œuvre", "BETONNEUR", "Bétonneur"),
-    ("Second œuvre & Technique", "ELECTRICIEN", "Électricien"),
-    ("Second œuvre & Technique", "PLOMBIER", "Plombier"),
-    ("Second œuvre & Technique", "CARRELEUR", "Carreleur"),
-    ("Second œuvre & Technique", "PEINTRE", "Peintre"),
-    ("Second œuvre & Technique", "MENUISIER", "Menuisier"),
-    ("Second œuvre & Technique", "SOUDEUR", "Soudeur"),
-    ("Engins & Logistique", "CONDUCTEUR_ENGIN", "Conducteur d'engin"),
-    ("Engins & Logistique", "GRUTIER", "Grutier"),
-    ("Engins & Logistique", "CHAUFFEUR", "Chauffeur"),
-    ("Engins & Logistique", "MAGASINIER", "Magasinier"),
+    ("Qualification générale", "CHEF_EQUIPE_CHANTIER", "Chef d'équipe"),
+    ("Qualification générale", "AIDE_CHANTIER", "Aide de chantier"),
+    # 2. Gros œuvre & Structure
+    ("Gros œuvre & Structure", "MACON", "Maçon"),
+    ("Gros œuvre & Structure", "FERRAILLEUR", "Ferrailleur"),
+    ("Gros œuvre & Structure", "COFFREUR", "Coffreur"),
+    ("Gros œuvre & Structure", "BETONNEUR", "Bétonneur"),
+    ("Gros œuvre & Structure", "BANCHEUR", "Bancheur"),
+    ("Gros œuvre & Structure", "MACON_FINISSEUR", "Maçon finisseur"),
+    ("Gros œuvre & Structure", "MONTEUR_ECHAFAUDAGE", "Monteur d'échafaudage"),
+    ("Gros œuvre & Structure", "POSEUR_PREFABRIQUE", "Poseur d'éléments préfabriqués"),
+    # 3. Charpente / Couverture / Étanchéité
+    ("Charpente / Couverture / Étanchéité", "CHARPENTIER_BOIS", "Charpentier bois"),
+    ("Charpente / Couverture / Étanchéité", "CHARPENTIER_METALLIQUE", "Charpentier métallique"),
+    ("Charpente / Couverture / Étanchéité", "COUVREUR", "Couvreur"),
+    ("Charpente / Couverture / Étanchéité", "ETANCHEUR", "Étancheur"),
+    ("Charpente / Couverture / Étanchéité", "BARDAGE_POSEUR", "Poseur de bardage"),
+    # 4. Second œuvre & Finitions
+    ("Second œuvre & Finitions", "CARRELEUR", "Carreleur"),
+    ("Second œuvre & Finitions", "PEINTRE", "Peintre"),
+    ("Second œuvre & Finitions", "MENUISIER", "Menuisier"),
+    ("Second œuvre & Finitions", "MENUISIER_ALUMINIUM", "Menuisier aluminium / vitrier"),
+    ("Second œuvre & Finitions", "PLAQUISTE", "Plaquiste / staffeur"),
+    ("Second œuvre & Finitions", "FACADIER", "Façadier / ravaleur"),
+    ("Second œuvre & Finitions", "SOLIER_MOQUETTISTE", "Solier / poseur de revêtements"),
+    ("Second œuvre & Finitions", "SERRURIER_METALLIER", "Serrurier / métallier"),
+    ("Second œuvre & Finitions", "FERRONNIER", "Ferronnier"),
+    # 5. Fluides / Électricité / CVC
+    ("Fluides / Électricité / CVC", "ELECTRICIEN", "Électricien"),
+    ("Fluides / Électricité / CVC", "ELECTRICIEN_INDUSTRIEL", "Électricien haute tension / industriel"),
+    ("Fluides / Électricité / CVC", "PLOMBIER", "Plombier"),
+    ("Fluides / Électricité / CVC", "FRIGORISTE_CVC", "Frigoriste / technicien CVC"),
+    ("Fluides / Électricité / CVC", "SOUDEUR", "Soudeur"),
+    ("Fluides / Électricité / CVC", "TUYAUTEUR", "Tuyauteur"),
+    ("Fluides / Électricité / CVC", "TECHNICIEN_SSI", "Technicien sécurité incendie (SSI)"),
+    # 6. TP / VRD / Topographie
+    ("TP / VRD / Topographie", "TERRASSIER", "Terrassier"),
+    ("TP / VRD / Topographie", "CANALISATEUR", "Canalisateur"),
+    ("TP / VRD / Topographie", "PAVEUR_BORDURES", "Paveur / poseur de bordures"),
+    ("TP / VRD / Topographie", "ENROBEUR_BITUME", "Application d'enrobés / bitumeur"),
+    ("TP / VRD / Topographie", "AIDE_TOPOGRAPHE", "Aide-topographe"),
+    ("TP / VRD / Topographie", "FOREUR_SONDEUR", "Foreur / sondeur"),
+    # 7. Engins / Logistique / Maintenance
+    ("Engins / Logistique / Maintenance", "CONDUCTEUR_ENGIN", "Conducteur d'engin"),
+    ("Engins / Logistique / Maintenance", "GRUTIER", "Grutier"),
+    ("Engins / Logistique / Maintenance", "CHAUFFEUR", "Chauffeur"),
+    ("Engins / Logistique / Maintenance", "MAGASINIER", "Magasinier"),
+    ("Engins / Logistique / Maintenance", "MECANICIEN_ENGINS", "Mécanicien d'engins"),
+    ("Engins / Logistique / Maintenance", "GRUE_ELINGUEUR", "Élingueur / chef de manœuvre"),
+    # 8. Sécurité & Support chantier
+    ("Sécurité & Support chantier", "AGENT_HSE", "Animateur / agent HSE"),
+    ("Sécurité & Support chantier", "SECOURISTE_SST", "Sauveteur secouriste du travail"),
+    ("Sécurité & Support chantier", "GARDIEN_CHANTIER", "Gardien / agent d'accès chantier"),
 )
 
 
@@ -61,8 +116,25 @@ def ensemencer_fonctions_equipe(modele=None) -> None:
     cible = modele or ReferentielPlateforme
     gestionnaire = getattr(cible, "_base_manager", cible.objects)
     for ordre, (groupe, code, libelle) in enumerate(FONCTIONS_EQUIPE_INITIALES, start=1):
-        gestionnaire.get_or_create(
+        entree, cree = gestionnaire.get_or_create(
             categorie=CategorieReferentiel.FONCTION_EQUIPE,
+            code=code,
+            supprime_le__isnull=True,
+            defaults={"libelle": libelle, "groupe": groupe, "ordre": ordre},
+        )
+        if not cree and (entree.groupe != groupe or entree.ordre != ordre):
+            entree.groupe = groupe
+            entree.ordre = ordre
+            entree.save(update_fields=["groupe", "ordre"])
+
+
+def ensemencer_categories_photos(modele=None) -> None:
+    """Ensemence de façon idempotente les catégories de photos de chantier."""
+    cible = modele or ReferentielPlateforme
+    gestionnaire = getattr(cible, "_base_manager", cible.objects)
+    for ordre, (groupe, code, libelle) in enumerate(CATEGORIES_PHOTOS_INITIALES, start=1):
+        gestionnaire.get_or_create(
+            categorie=CategorieReferentiel.CATEGORIE_PHOTO,
             code=code,
             supprime_le__isnull=True,
             defaults={"libelle": libelle, "groupe": groupe, "ordre": ordre},

@@ -230,8 +230,16 @@ class RoleTiersChoix(models.TextChoices):
     SOUS_TRAITANT = "SOUS_TRAITANT", "Sous-traitant"
     TACHERON = "TACHERON", "Tâcheron"
     BUREAU_CONTROLE = "BUREAU_CONTROLE", "Bureau de contrôle"
+    BUREAU_ETUDE = "BUREAU_ETUDE", "Bureau d'études"
     ADMINISTRATION = "ADMINISTRATION", "Administration"
     PRESTATAIRE = "PRESTATAIRE", "Prestataire"
+
+
+class NatureElement(models.TextChoices):
+    """Distinction travaux terrain vs dossier d'étude technique sur les cases de l'arbre (A2)."""
+
+    TRAVAUX = "TRAVAUX", "Travaux"
+    ETUDE = "ETUDE", "Étude"
 
 
 class TypeObjetLie(models.TextChoices):
@@ -286,7 +294,7 @@ class CodeEtape(models.TextChoices):
 
 
 class ModuleChoix(models.TextChoices):
-    """Les 6 modules applicatifs souverains de CCD Digital."""
+    """Les 7 modules applicatifs souverains de CCD Digital."""
 
     PROJETS = "projets", "Gestion des Projets"
     CHANTIER = "chantier", "Suivi Technique / Chantier"
@@ -294,6 +302,7 @@ class ModuleChoix(models.TextChoices):
     PILOTAGE = "pilotage", "Tableaux de bord & Pilotage"
     TIERS = "tiers", "Parties Prenantes / Tiers"
     STOCK = "stock", "Stock & Approvisionnements"
+    ETUDES = "etudes", "Études & Visas"
 
 
 MODULES_DETAILS = {
@@ -335,6 +344,14 @@ MODULES_DETAILS = {
         ),
         "ordre": 6,
         "icone": "boxes",
+    },
+    ModuleChoix.ETUDES: {
+        "description": (
+            "Dossiers d'études techniques, circuit de validation à 3 étapes (BET, "
+            "normalisation des risques, maîtrise d'œuvre) et visas BPE."
+        ),
+        "ordre": 7,
+        "icone": "file-check-2",
     },
 }
 
@@ -393,6 +410,10 @@ class CodePermission(models.TextChoices):
     CHANTIER_SYNTHESE_APPROUVER = (
         "chantier.synthese_approuver",
         "Approuver la synthèse de la semaine",
+    )
+    CHANTIER_ARBITRER_CONFLITS_EQUIPES = (
+        "chantier.arbitrer_conflits_equipes",
+        "Arbitrer et acquitter un conflit de pointage d'équipe",
     )
 
     # Tiers
@@ -488,6 +509,30 @@ class CodePermission(models.TextChoices):
     STOCK_INVENTAIRE_REALISER = "stock.inventaire_realiser", "Réaliser un inventaire physique"
     STOCK_INVENTAIRE_VALIDER = "stock.inventaire_valider", "Valider un inventaire physique"
 
+    # A2 Études & Visas
+    ETUDES_LIRE = "etudes.lire", "Consulter l'espace études et le suivi des visas"
+    ETUDES_GERER = (
+        "etudes.gerer",
+        "Créer et configurer les dossiers d'études, leur portée et les liaisons au découpage",
+    )
+    ETUDES_DEPOSER = (
+        "etudes.deposer",
+        "Déposer un livrable ou une nouvelle version d'étude",
+    )
+    ETUDES_VISER_NORMALISATION = (
+        "etudes.viser_normalisation",
+        "Viser au titre du Bureau de normalisation des risques",
+    )
+    ETUDES_VISER_MOE = "etudes.viser_moe", "Viser au titre de la Maîtrise d'œuvre"
+    ETUDES_ENREGISTRER_VISA_TIERS = (
+        "etudes.enregistrer_visa_tiers",
+        "Enregistrer le retour officiel d'un tiers hors plateforme",
+    )
+    ETUDES_DEROGER_VERROU_TRAVAUX = (
+        "etudes.deroger_verrou_travaux",
+        "Autoriser exceptionnellement le démarrage des travaux avant validation finale",
+    )
+
 
 # Alias sémantique
 PermissionCode = CodePermission
@@ -514,6 +559,7 @@ class TypeSourceLiaison(models.TextChoices):
     F1_CONTRAT = "F1_CONTRAT", "Contrat / Avenant (F1)"
     F2_RAPPORT = "F2_RAPPORT", "Rapport journalier (F2)"
     F9_BRV = "F9_BRV", "Bon de réception / BL (F9)"
+    ETUDE_BPE = "ETUDE_BPE", "Étude validée BPE (A2)"
 
 
 TypeSourceDocument = TypeSourceLiaison
@@ -652,3 +698,40 @@ class StatutLigneInventaire(models.TextChoices):
     CONFORME = "CONFORME", "Conforme"
     ECART_ACCEPTABLE = "ECART_ACCEPTABLE", "Écart acceptable"
     DEPASSEMENT_SEUIL = "DEPASSEMENT_SEUIL", "Dépassement de seuil"
+
+
+# --------------------------------------------------------------------------
+# A2 — Espace Études & Circuit de Validation / Visas
+# --------------------------------------------------------------------------
+class PorteeVerrouEtude(models.TextChoices):
+    """Portée du verrou de démarrage travaux sur un projet public."""
+
+    GLOBALE = "GLOBALE", "Portée globale (toutes les tâches travaux)"
+    CIBLEE = "CIBLEE", "Portée ciblée (tâches liées ou dépendantes)"
+
+
+class EtapeEtude(models.TextChoices):
+    """Étapes séquentielles du circuit de validation d'un dossier d'étude."""
+
+    DEPOT_BET = "DEPOT_BET", "Production & dépôt BET"
+    NORMALISATION = "NORMALISATION", "Visa Bureau de normalisation des risques"
+    MOE = "MOE", "Visa Maîtrise d'œuvre"
+    VALIDEE = "VALIDEE", "Validée (BPE)"
+
+
+class StatutDossierEtude(models.TextChoices):
+    """Statut global d'un dossier d'étude."""
+
+    BROUILLON = "BROUILLON", "Brouillon (en attente de dépôt)"
+    EN_COURS_VISAS = "EN_COURS_VISAS", "En cours de visas"
+    A_REPRENDRE = "A_REPRENDRE", "À reprendre (refusé)"
+    VALIDEE_BPE = "VALIDEE_BPE", "Validée (Bon Pour Exécution)"
+    FOURNIE_MOA = "FOURNIE_MOA", "Fournie et validée par le MOA"
+
+
+class AvisVisaEtude(models.TextChoices):
+    """Les trois avis BTP standard à chaque étape de visa."""
+
+    VSO = "VSO", "Validé sans observation (VSO)"
+    VAO = "VAO", "Validé avec observations (VAO)"
+    REFUSE = "REFUSE", "Refusé / À reprendre"

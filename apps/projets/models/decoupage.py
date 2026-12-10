@@ -19,7 +19,7 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 from apps.catalogue.models.referentiel import cle_comparaison
-from apps.core.enums import StatutActivite
+from apps.core.enums import NatureElement, StatutActivite
 from apps.core.fields import MontantField, PourcentageField, QuantiteField
 from apps.core.models import ModeleEntreprise
 
@@ -307,6 +307,13 @@ class Element(ModeleEntreprise):
     chemin = models.CharField(max_length=2000, db_index=True, editable=False, default="")
     profondeur = models.PositiveSmallIntegerField(default=0, editable=False)
     motif = models.TextField(_("motif"), blank=True, default="")
+    nature = models.CharField(
+        _("nature de l'élément"),
+        max_length=15,
+        choices=NatureElement.choices,
+        default=NatureElement.TRAVAUX,
+        db_index=True,
+    )
 
     # --- Mesure (feuilles) ---------------------------------------------------------------------
     mode_mesure = models.CharField(

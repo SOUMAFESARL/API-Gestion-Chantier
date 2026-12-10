@@ -117,6 +117,7 @@ INSTALLED_APPS = [
     "apps.chantier",  # module 2 : suivi technique et rapports
     "apps.ged",  # module 3 : gestion documentaire
     "apps.stock",  # module F9 : gestion des stocks et approvisionnements
+    "apps.etudes",  # module A2 : études techniques et circuit de visas
     "apps.pilotage",  # module 4 : tableaux de bord et pilotage
     # tierces
     "rest_framework",

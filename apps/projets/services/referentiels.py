@@ -43,6 +43,7 @@ CATEGORIES_URL = {
     "types-projet": CategorieReferentiel.TYPE_PROJET,
     "modes-execution": CategorieReferentiel.MODE_EXECUTION,
     "fonctions-equipe": CategorieReferentiel.FONCTION_EQUIPE,
+    "categories-photos": CategorieReferentiel.CATEGORIE_PHOTO,
 }
 
 # Les trois modes de base : le rapport journalier raisonne sur eux seuls.

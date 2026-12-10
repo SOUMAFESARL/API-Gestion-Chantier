@@ -19,7 +19,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from apps.core.enums import StatutBonCommande, TypeCommande
-from apps.core.fields import QuantiteField
+from apps.core.fields import MontantField, QuantiteField
 from apps.core.models import ModeleEntreprise
 
 __all__ = [
@@ -198,7 +198,7 @@ class BonCommande(ModeleEntreprise):
 
     def __str__(self) -> str:
         fournisseur_nom = (
-            self.fournisseur.nom if self.fournisseur else _("Fournisseur non spécifié")
+            self.fournisseur.raison_sociale if self.fournisseur else _("Fournisseur non spécifié")
         )
         return f"{self.reference} · {fournisseur_nom} ({self.get_statut_display()})"
 
@@ -278,6 +278,11 @@ class LigneBonCommande(ModeleEntreprise):
     quantite_commandee = QuantiteField(
         _("quantité commandée"),
         help_text=_("Quantité commandée auprès du fournisseur."),
+    )
+    prix_unitaire_centimes = MontantField(
+        _("prix unitaire (centimes)"),
+        null=True,
+        blank=True,
     )
     observation = models.CharField(
         _("observation"),

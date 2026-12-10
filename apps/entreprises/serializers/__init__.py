@@ -304,6 +304,10 @@ class EntrepriseSerializer(serializers.Serializer):
     telephone_contact = serializers.CharField(max_length=30, required=False, allow_blank=True)
     telephones = ChampListeTelephones(required=False)
     statut = serializers.CharField(read_only=True)
+    seuil_achat_direct_centimes = serializers.IntegerField(
+        min_value=0, required=False
+    )
+    mode_equipe_reduite = serializers.BooleanField(required=False)
 
     def validate_telephone_contact(self, valeur: str) -> str:
         if not valeur:

@@ -366,16 +366,17 @@ class LigneReceptionChantier(ModeleEntreprise):
             raise ValidationError(
                 {"quantite_validee": _("La quantité validée ne peut pas être négative.")}
             )
-        if not self.conforme and not (
-            self.motif_non_conformite and self.motif_non_conformite.strip()
-        ):
-            raise ValidationError(
-                {
-                    "motif_non_conformite": _(
-                        "Le motif de non-conformité est obligatoire si l'article est non conforme."
-                    )
-                }
-            )
+        if not self.conforme:
+            motif_propre = (self.motif_non_conformite or "").strip()
+            if len(motif_propre) < 10:
+                raise ValidationError(
+                    {
+                        "motif_non_conformite": _(
+                            "Un motif d'au moins 10 caractères est obligatoire "
+                            "en cas de non-conformité ou d'écart."
+                        )
+                    }
+                )
 
 
 # Alias sémantiques conformes SFD / nomenclature

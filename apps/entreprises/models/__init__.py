@@ -16,6 +16,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from apps.core.enums import StatutEntreprise
+from apps.core.fields import MontantField
 from apps.core.models import ModeleBase
 
 __all__ = [
@@ -90,6 +91,16 @@ class Entreprise(models.Model):
         choices=StatutEntreprise.choices,
         default=StatutEntreprise.ESSAI,
         db_index=True,
+    )
+    seuil_achat_direct_centimes = MontantField(
+        _("seuil de contrôle achat direct terrain (centimes)"),
+        default=25_000_000,
+        help_text=_("Au-delà de ce montant, un achat direct terrain remonte pour vérification."),
+    )
+    mode_equipe_reduite = models.BooleanField(
+        _("mode équipe réduite (stock)"),
+        default=False,
+        help_text=_("Autorise la validation d'une réception par la personne qui l'a saisie."),
     )
     date_inscription = models.DateTimeField(_("date d'inscription"), auto_now_add=True)
 

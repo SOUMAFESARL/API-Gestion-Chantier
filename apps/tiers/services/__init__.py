@@ -10,14 +10,17 @@ from django.utils.translation import gettext_lazy as _
 
 from apps.audit.services import journaliser
 from apps.core.enums import ActionAudit
-from apps.core.exceptions import ErreurConflit
-from apps.tiers.models import RoleTiers, Tiers
+from apps.core.exceptions import ErreurConflit, ErreurMetier
+from apps.tiers.models import ArticleFournisseur, RoleTiers, Tiers
 from apps.tiers.selectors import references_du_tiers
 
 __all__ = [
     "TiersReferenceErreur",
+    "ajouter_article_fournisseur",
     "creer_tiers",
+    "modifier_article_fournisseur",
     "modifier_tiers",
+    "supprimer_article_fournisseur",
     "supprimer_tiers",
 ]
 
@@ -27,6 +30,9 @@ _LIBELLES_REFERENCES = {
     "equipes": "des équipes de chantier (entreprise partenaire)",
     "main_oeuvre": "des personnes du registre de main-d'œuvre",
     "bons_commande": "des bons de commande de stock (fournisseur)",
+    "achats_directs": "des achats directs de chantier",
+    "equipements": "des engins loués dans le parc matériel",
+    "dossiers_etudes": "des dossiers d'études techniques",
 }
 
 
@@ -191,3 +197,59 @@ def supprimer_tiers(
         adresse_ip=adresse_ip,
         appareil=(appareil or "")[:255],
     )
+
+
+@transaction.atomic
+def ajouter_article_fournisseur(tiers: Tiers, donnees: dict, *, auteur=None) -> ArticleFournisseur:
+    """Associe un article du catalogue à un fournisseur."""
+    article = donnees["article"]
+    existant = ArticleFournisseur.objects.filter(tiers=tiers, article=article).first()
+    if existant is not None:
+        raise ErreurConflit(_("Cet article est déjà référencé pour ce fournisseur."))
+    if donnees.get("est_prefere"):
+        ArticleFournisseur.objects.filter(article=article, est_prefere=True).update(
+            est_prefere=False
+        )
+    lien = ArticleFournisseur.objects.create(
+        tiers=tiers,
+        article=article,
+        reference_fournisseur=(donnees.get("reference_fournisseur") or "").strip(),
+        delai_livraison_jours=donnees.get("delai_livraison_jours", 5),
+        prix_indicatif_centimes=donnees.get("prix_indicatif_centimes"),
+        est_prefere=bool(donnees.get("est_prefere", False)),
+        cree_par=auteur if auteur and getattr(auteur, "is_authenticated", False) else None,
+    )
+    return ArticleFournisseur.objects.select_related("article", "tiers").get(pk=lien.pk)
+
+
+@transaction.atomic
+def modifier_article_fournisseur(
+    lien: ArticleFournisseur, donnees: dict, *, auteur=None
+) -> ArticleFournisseur:
+    """Met à jour les conditions d'approvisionnement d'un article chez ce fournisseur."""
+    if donnees.get("est_prefere"):
+        ArticleFournisseur.objects.filter(article=lien.article, est_prefere=True).exclude(
+            pk=lien.pk
+        ).update(est_prefere=False)
+    for champ in (
+        "reference_fournisseur",
+        "delai_livraison_jours",
+        "prix_indicatif_centimes",
+        "est_prefere",
+    ):
+        if champ in donnees:
+            val = donnees[champ]
+            if champ == "reference_fournisseur" and val is not None:
+                val = str(val).strip()
+            setattr(lien, champ, val)
+    lien.save()
+    return ArticleFournisseur.objects.select_related("article", "tiers").get(pk=lien.pk)
+
+
+@transaction.atomic
+def supprimer_article_fournisseur(lien: ArticleFournisseur, *, auteur=None) -> None:
+    """Dissocie logiquement un article du fournisseur."""
+    if lien is None:
+        raise ErreurMetier(_("Liaison article-fournisseur introuvable."))
+    utilisateur = auteur if auteur and getattr(auteur, "is_authenticated", False) else None
+    lien.delete(utilisateur=utilisateur)

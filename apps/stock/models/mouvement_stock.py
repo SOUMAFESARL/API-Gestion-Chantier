@@ -31,6 +31,7 @@ except ImportError:
         INVENTAIRE = "INVENTAIRE", _("Session d'inventaire")
         TRANSFERT = "TRANSFERT", _("Transfert inter-lots / inter-chantiers")
 
+from apps.core.fields import MontantField
 from apps.core.managers import ManagerEntrepriseActif, RequeteEntreprise
 from apps.core.models import ModeleEntreprise
 
@@ -114,6 +115,11 @@ class MouvementStock(ModeleEntreprise):
         max_digits=14,
         decimal_places=3,
         help_text=_("Quantité dans l'unité de l'article (positive ou signée pour ajustement)."),
+    )
+    cout_unitaire_centimes = MontantField(
+        _("coût unitaire (centimes)"),
+        null=True,
+        blank=True,
     )
     source = models.CharField(
         _("source du mouvement"),
@@ -245,6 +251,19 @@ class MouvementStock(ModeleEntreprise):
         ):
             raise ValidationError(
                 {"motif": _("Motif d'au moins 10 caractères requis pour une sortie manuelle.")}
+            )
+
+        if (
+            self.type_mouvement == TypeMouvementStock.ENTREE
+            and self.source == SourceMouvementStock.STOCK_INITIAL
+            and (not self.motif or len(self.motif.strip()) < 10)
+        ):
+            raise ValidationError(
+                {
+                    "motif": _(
+                        "Motif d'au moins 10 caractères requis pour une reprise de stock initial."
+                    )
+                }
             )
 
         if self.type_mouvement == TypeMouvementStock.TRANSFERT:

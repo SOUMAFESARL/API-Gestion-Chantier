@@ -334,6 +334,7 @@ urlpatterns = [
     path("api/v1/chantier/", include("apps.chantier.urls_journal")),
     path("api/v1/", include("apps.billing.urls")),
     path("api/v1/", include("apps.ged.urls")),
+    path("api/v1/", include("apps.stock.urls")),
     path("api/v1/", include("apps.pilotage.urls")),
     path("api/v1/", include("apps.platform_admin.urls")),
 ]

@@ -7,7 +7,7 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 from apps.core.enums import CategorieArticle, UniteMesure
-from apps.core.fields import QuantiteField
+from apps.core.fields import MontantField, QuantiteField
 from apps.core.models import ModeleEntreprise
 
 __all__ = ["ArticleCatalogue", "CategorieArticle"]
@@ -64,8 +64,13 @@ class ArticleCatalogue(ModeleEntreprise):
         _("seuil d'alerte par défaut"),
         default=0,
         help_text=_(
-            "Seuil d'alerte initial proposé au premier approvisionnement sur un lot."
+            "Seuil d'alerte initial proposé au premier approvisionnement sur un chantier."
         ),
+    )
+    prix_unitaire_indicatif_centimes = MontantField(
+        _("prix unitaire indicatif (centimes)"),
+        null=True,
+        blank=True,
     )
     description = models.TextField(
         _("description"),

@@ -12,16 +12,36 @@ from rest_framework.views import APIView
 
 from apps.core.droits import APermission
 from apps.core.ip_restriction import extraire_ip_client
-from apps.tiers.models import Tiers
-from apps.tiers.selectors import lister_tiers, nombre_projets_par_tiers
+from apps.tiers.models import ArticleFournisseur, Tiers
+from apps.tiers.selectors import (
+    historique_achats_du_tiers,
+    lister_articles_fournisseur,
+    lister_tiers,
+    nombre_projets_par_tiers,
+)
 from apps.tiers.serializers import (
+    ArticleFournisseurEcritureSerializer,
+    ArticleFournisseurSerializer,
     TiersCreationSerializer,
     TiersDetailSerializer,
     TiersSerializer,
 )
-from apps.tiers.services import creer_tiers, modifier_tiers, supprimer_tiers
+from apps.tiers.services import (
+    ajouter_article_fournisseur,
+    creer_tiers,
+    modifier_article_fournisseur,
+    modifier_tiers,
+    supprimer_article_fournisseur,
+    supprimer_tiers,
+)
 
-__all__ = ["TiersDetailView", "TiersListCreateView"]
+__all__ = [
+    "TiersArticleDetailView",
+    "TiersArticlesListCreateView",
+    "TiersDetailView",
+    "TiersHistoriqueAchatsView",
+    "TiersListCreateView",
+]
 
 
 class TiersListCreateView(APIView):
@@ -182,3 +202,100 @@ class TiersDetailView(APIView):
             appareil=request.headers.get("User-Agent", ""),
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class TiersArticlesListCreateView(APIView):
+    """`GET` et `POST /api/v1/tiers/<uuid:tiers_id>/articles/`."""
+
+    parser_classes = [JSONParser]
+
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [IsAuthenticated(), APermission.pour("tiers.ecrire")()]
+        return [IsAuthenticated(), APermission.pour("tiers.lire")()]
+
+    @extend_schema(
+        summary="Lister les articles fournis par un tiers",
+        tags=["tiers"],
+        responses={200: ArticleFournisseurSerializer(many=True)},
+    )
+    def get(self, request, tiers_id):
+        tiers = get_object_or_404(Tiers, pk=tiers_id)
+        liens = lister_articles_fournisseur(tiers)
+        return Response(
+            ArticleFournisseurSerializer(liens, many=True, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        summary="Associer un article au fournisseur",
+        tags=["tiers"],
+        request=ArticleFournisseurEcritureSerializer,
+        responses={201: ArticleFournisseurSerializer},
+    )
+    def post(self, request, tiers_id):
+        tiers = get_object_or_404(Tiers, pk=tiers_id)
+        serializer = ArticleFournisseurEcritureSerializer(
+            data=request.data, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        lien = ajouter_article_fournisseur(tiers, serializer.validated_data, auteur=request.user)
+        return Response(
+            ArticleFournisseurSerializer(lien, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class TiersArticleDetailView(APIView):
+    """`PATCH` et `DELETE /api/v1/tiers/<uuid:tiers_id>/articles/<uuid:pk>/`."""
+
+    parser_classes = [JSONParser]
+
+    def get_permissions(self):
+        return [IsAuthenticated(), APermission.pour("tiers.ecrire")()]
+
+    @extend_schema(
+        summary="Modifier les conditions d'un article fournisseur",
+        tags=["tiers"],
+        request=ArticleFournisseurEcritureSerializer,
+        responses={200: ArticleFournisseurSerializer},
+    )
+    def patch(self, request, tiers_id, pk):
+        tiers = get_object_or_404(Tiers, pk=tiers_id)
+        lien = get_object_or_404(ArticleFournisseur, pk=pk, tiers=tiers)
+        serializer = ArticleFournisseurEcritureSerializer(
+            instance=lien, data=request.data, partial=True, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        lien = modifier_article_fournisseur(lien, serializer.validated_data, auteur=request.user)
+        return Response(
+            ArticleFournisseurSerializer(lien, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        summary="Retirer un article de ce fournisseur",
+        tags=["tiers"],
+        responses={204: None},
+    )
+    def delete(self, request, tiers_id, pk):
+        tiers = get_object_or_404(Tiers, pk=tiers_id)
+        lien = get_object_or_404(ArticleFournisseur, pk=pk, tiers=tiers)
+        supprimer_article_fournisseur(lien, auteur=request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class TiersHistoriqueAchatsView(APIView):
+    """`GET /api/v1/tiers/<uuid:tiers_id>/historique-achats/`."""
+
+    def get_permissions(self):
+        return [IsAuthenticated(), APermission.pour("tiers.lire")()]
+
+    @extend_schema(
+        summary="Historique des bons de commande et livraisons du fournisseur par chantier",
+        tags=["tiers"],
+    )
+    def get(self, request, tiers_id):
+        tiers = get_object_or_404(Tiers, pk=tiers_id)
+        historique = historique_achats_du_tiers(tiers, request.user, request=request)
+        return Response({"results": historique}, status=status.HTTP_200_OK)

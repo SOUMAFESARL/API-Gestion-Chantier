@@ -12,6 +12,8 @@ from django.db.models import Q
 from apps.tiers.models import Tiers
 
 __all__ = [
+    "historique_achats_du_tiers",
+    "lister_articles_fournisseur",
     "lister_tiers",
     "nombre_projets_par_tiers",
     "projets_lies_du_tiers",
@@ -168,8 +170,9 @@ def projets_lies_du_tiers(tiers: Tiers) -> list[dict]:
 
 def references_du_tiers(tiers: Tiers) -> list[str]:
     """Domaines actifs référençant encore ce tiers (bloquant la suppression)."""
+    from apps.etudes.models import DossierEtude
     from apps.projets.models import Element, EquipeChantier, PersonneMainOeuvre, Projet
-    from apps.stock.models import BonCommande
+    from apps.stock.models import AchatDirectTerrain, BonCommande, EquipementParc
 
     references: list[str] = []
     if Projet.objects.filter(client=tiers).exists():
@@ -182,4 +185,67 @@ def references_du_tiers(tiers: Tiers) -> list[str]:
         references.append("main_oeuvre")
     if BonCommande.objects.filter(fournisseur=tiers).exists():
         references.append("bons_commande")
+    if AchatDirectTerrain.objects.filter(fournisseur=tiers).exists():
+        references.append("achats_directs")
+    if EquipementParc.objects.filter(loueur=tiers).exists():
+        references.append("equipements")
+    if DossierEtude.objects.filter(tiers_bet=tiers).exists():
+        references.append("dossiers_etudes")
     return references
+
+
+def lister_articles_fournisseur(tiers: Tiers):
+    """Articles fournis par ce tiers, avec leur fiche catalogue préchargée."""
+    from apps.tiers.models import ArticleFournisseur
+
+    return (
+        ArticleFournisseur.objects.filter(tiers=tiers)
+        .select_related("article", "tiers")
+        .order_by("-est_prefere", "article__code")
+    )
+
+
+def historique_achats_du_tiers(tiers: Tiers, user, request=None) -> list[dict]:
+    """Historique des bons de commande et BRV du fournisseur sur les chantiers visibles."""
+    from apps.core.droits import peut_voir_montants
+    from apps.core.permissions import filtrer_queryset_par_affectations
+    from apps.stock.models import BonCommande
+
+    voir_montants = peut_voir_montants(user, request)
+    qs = BonCommande.objects.filter(fournisseur=tiers).select_related("projet").prefetch_related(
+        "lignes", "receptions"
+    )
+    qs = filtrer_queryset_par_affectations(qs, user, champ_projet="projet_id", request=request)
+
+    resultat: list[dict] = []
+    for bc in qs.order_by("-date_emission", "-cree_le"):
+        entree: dict = {
+            "projet_id": str(bc.projet_id),
+            "projet_nom": bc.projet.nom,
+            "bc_id": str(bc.pk),
+            "bc_numero": bc.reference,
+            "date_bc": bc.date_emission.isoformat() if bc.date_emission else None,
+            "statut_bc": bc.statut,
+            "receptions": [
+                {
+                    "id": str(rec.pk),
+                    "brv_numero": rec.numero_brv or "",
+                    "date_reception": (
+                        rec.date_reception.isoformat() if rec.date_reception else None
+                    ),
+                    "statut": rec.statut,
+                }
+                for rec in bc.receptions.all()
+                if rec.supprime_le is None
+            ],
+        }
+        if voir_montants:
+            total = 0
+            a_un_prix = False
+            for ligne in bc.lignes.all():
+                if ligne.supprime_le is None and ligne.prix_unitaire_centimes is not None:
+                    a_un_prix = True
+                    total += round(float(ligne.quantite_commandee) * ligne.prix_unitaire_centimes)
+            entree["montant_total_centimes"] = total if a_un_prix else None
+        resultat.append(entree)
+    return resultat

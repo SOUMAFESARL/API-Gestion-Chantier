@@ -678,10 +678,52 @@ class SourceMouvementStock(models.TextChoices):
     """Origine d'un mouvement de stock."""
 
     BRV = "BRV", "Bon de réception et validation"
+    ACHAT_DIRECT = "ACHAT_DIRECT", "Achat direct terrain"
+    STOCK_INITIAL = "STOCK_INITIAL", "Reprise de stock initial"
     F2 = "F2", "Rapport journalier F2"
     MANUEL = "MANUEL", "Sortie manuelle"
     INVENTAIRE = "INVENTAIRE", "Session d'inventaire"
     TRANSFERT = "TRANSFERT", "Transfert inter-lots / inter-chantiers"
+
+
+class StatutTransfertStock(models.TextChoices):
+    """Statuts d'un transfert inter-chantiers en 2 temps (B1)."""
+
+    EN_TRANSIT = "EN_TRANSIT", "En transit"
+    RECU = "RECU", "Reçu et confirmé"
+    ANNULE = "ANNULE", "Annulé"
+
+
+class StatutControleAchatDirect(models.TextChoices):
+    """Statut de vérification a posteriori d'un achat direct terrain."""
+
+    NON_REQUIS = "NON_REQUIS", "Sous le seuil"
+    A_CONTROLER = "A_CONTROLER", "À vérifier"
+    CONTROLE_OK = "CONTROLE_OK", "Vérifié conforme"
+    REJETE = "REJETE", "Anomalie signalée"
+
+
+class TypeDetentionEquipement(models.TextChoices):
+    """Mode de détention d'un engin ou matériel du parc."""
+
+    PROPRE = "PROPRE", "Propriété de l'entreprise"
+    LOCATION = "LOCATION", "En location"
+
+
+class StatutEquipementParc(models.TextChoices):
+    """Statut opérationnel d'un engin ou matériel."""
+
+    DISPONIBLE = "DISPONIBLE", "Disponible"
+    AFFECTE = "AFFECTE", "Affecté sur chantier"
+    EN_PANNE = "EN_PANNE", "En panne"
+    MAINTENANCE = "MAINTENANCE", "En maintenance"
+
+
+class TypeInterventionEquipement(models.TextChoices):
+    """Nature d'une intervention sur un engin du parc."""
+
+    ENTRETIEN = "ENTRETIEN", "Entretien"
+    PANNE = "PANNE", "Panne / Réparation"
 
 
 class StatutSessionInventaire(models.TextChoices):

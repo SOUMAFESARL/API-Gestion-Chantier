@@ -8,8 +8,11 @@ from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import OpenApiTypes, extend_schema_field
 from rest_framework import serializers
 
+from apps.core.droits import peut_voir_montants
 from apps.core.enums import RoleTiersChoix, TypeTiers
-from apps.tiers.models import RoleTiers, Tiers
+from apps.core.purger_montants import purger_montants_stock, valider_ecriture_montant
+from apps.stock.models import ArticleCatalogue
+from apps.tiers.models import ArticleFournisseur, RoleTiers, Tiers
 from apps.tiers.selectors import (
     nombre_projets_par_tiers,
     projets_lies_du_tiers,
@@ -18,6 +21,8 @@ from apps.tiers.selectors import (
 from apps.tiers.services import creer_tiers, modifier_tiers
 
 __all__ = [
+    "ArticleFournisseurEcritureSerializer",
+    "ArticleFournisseurSerializer",
     "RoleTiersSerializer",
     "TiersCreationSerializer",
     "TiersDetailSerializer",
@@ -150,3 +155,58 @@ class TiersCreationSerializer(serializers.Serializer):
         request = (self.context or {}).get("request")
         auteur = getattr(request, "user", None) if request else None
         return modifier_tiers(instance, validated_data, auteur=auteur)
+
+
+class ArticleFournisseurSerializer(serializers.ModelSerializer):
+    tiers_id = serializers.UUIDField(read_only=True)
+    tiers_nom = serializers.CharField(source="tiers.raison_sociale", read_only=True)
+    article_id = serializers.UUIDField(read_only=True)
+    article_code = serializers.CharField(source="article.code", read_only=True)
+    article_libelle = serializers.CharField(source="article.designation", read_only=True)
+    unite = serializers.CharField(source="article.get_unite_mesure_display", read_only=True)
+
+    class Meta:
+        model = ArticleFournisseur
+        fields = [
+            "id",
+            "tiers_id",
+            "tiers_nom",
+            "article_id",
+            "article_code",
+            "article_libelle",
+            "unite",
+            "reference_fournisseur",
+            "delai_livraison_jours",
+            "prix_indicatif_centimes",
+            "est_prefere",
+        ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = (self.context or {}).get("request")
+        user = getattr(request, "user", None) if request else None
+        if not peut_voir_montants(user, request):
+            return purger_montants_stock(data)
+        return data
+
+
+class ArticleFournisseurEcritureSerializer(serializers.Serializer):
+    article_id = serializers.UUIDField(required=False)
+    reference_fournisseur = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    delai_livraison_jours = serializers.IntegerField(min_value=0, max_value=365, required=False)
+    prix_indicatif_centimes = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    est_prefere = serializers.BooleanField(required=False, default=False)
+
+    def validate_prix_indicatif_centimes(self, value):
+        request = (self.context or {}).get("request")
+        return valider_ecriture_montant(value, request=request, champ="prix_indicatif_centimes")
+
+    def validate(self, attrs):
+        if self.instance is None and "article_id" not in attrs:
+            raise serializers.ValidationError({"article_id": _("L'article est obligatoire.")})
+        if "article_id" in attrs:
+            article = ArticleCatalogue.objects.filter(pk=attrs.pop("article_id")).first()
+            if article is None:
+                raise serializers.ValidationError({"article_id": _("Article introuvable.")})
+            attrs["article"] = article
+        return attrs

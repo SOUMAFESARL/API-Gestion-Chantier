@@ -78,3 +78,7 @@ class PartageExpire(ErreurMetier):
     status_code = status.HTTP_410_GONE
     code_metier = "partage_expire"
     default_detail = _("Ce lien de partage a expiré ou a été révoqué.")
+
+    def __init__(self, detail=None, details=None, entreprise=None):
+        self.entreprise = entreprise
+        super().__init__(detail=detail, details=details)

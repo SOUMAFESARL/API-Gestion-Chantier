@@ -3,6 +3,7 @@
 Utilisateurs, rôles, invitations, appareils.
 """
 
+from django.core.files.storage import default_storage
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import OpenApiExample, extend_schema
@@ -92,6 +93,35 @@ __all__ = [
     "VerificationJetonView",
     "VerifierAccesSuperAdminView",
 ]
+
+
+def _url_fichier_stockage(cle: str, request) -> str:
+    if not cle:
+        return ""
+    url = default_storage.url(cle)
+    return request.build_absolute_uri(url) if request is not None else url
+
+
+def _marque_entreprise(entreprise, request) -> dict:
+    if not entreprise:
+        return {
+            "entreprise_nom": "",
+            "entreprise_nom_commercial": "",
+            "entreprise_logo": "",
+            "entreprise_logo_1x": "",
+            "couleur_primaire": "",
+        }
+    raison_sociale = getattr(entreprise, "raison_sociale", "") or ""
+    nom_commercial = getattr(entreprise, "nom_commercial", "") or ""
+    return {
+        "entreprise_nom": nom_commercial or raison_sociale,
+        "entreprise_nom_commercial": nom_commercial,
+        "entreprise_logo": _url_fichier_stockage(getattr(entreprise, "logo", "") or "", request),
+        "entreprise_logo_1x": _url_fichier_stockage(
+            getattr(entreprise, "logo_1x", "") or "", request
+        ),
+        "couleur_primaire": getattr(entreprise, "couleur_primaire", "") or "",
+    }
 
 
 class ConnexionView(APIView):
@@ -362,6 +392,7 @@ class VerificationJetonView(APIView):
                 "expire_dans": max(0, reste),
                 "domaine": None,
                 "url_connexion": url_connexion,
+                **_marque_entreprise(getattr(jeton.utilisateur, "entreprise", None), request),
             }
         )
 
@@ -448,7 +479,8 @@ class InvitationVerifierView(APIView):
 
         reste = max(0, int((invitation.expire_le - timezone.now()).total_seconds()))
 
-        nom_entreprise = getattr(invitation.entreprise, "raison_sociale", "") or "CCD Digital"
+        marque = _marque_entreprise(invitation.entreprise, request)
+        nom_entreprise = marque["entreprise_nom"]
 
         data = {
             "email": invitation.email,
@@ -457,6 +489,7 @@ class InvitationVerifierView(APIView):
             "role_libelle": invitation.get_role_propose_display(),
             "entreprise": nom_entreprise,
             "expire_dans": reste,
+            **marque,
         }
         return Response(data, status=status.HTTP_200_OK)
 

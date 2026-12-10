@@ -80,6 +80,9 @@ class InitierPaiementResponseSerializer(serializers.Serializer):
     forfait = serializers.CharField()
     cycle = serializers.CharField()
     mode_simulation = serializers.BooleanField()
+    active_immediatement = serializers.BooleanField(default=False)
+    statut = serializers.CharField(required=False, default="INITIE")
+    date_fin = serializers.CharField(required=False, allow_null=True, default=None)
 
 
 class StatutPaiementResponseSerializer(serializers.Serializer):

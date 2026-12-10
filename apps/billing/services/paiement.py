@@ -268,6 +268,90 @@ class PaiementAbonnementService:
         paiement.charge_utile = res_cinetpay
         paiement.save(update_fields=["charge_utile"])
 
+        est_simule = (
+            client.est_en_mode_simulation
+            or str(res_cinetpay.get("message", "")).endswith("(SIMULATION)")
+            or str(payment_token or "").startswith("sim_token_")
+        )
+
+        if est_simule:
+            maintenant = timezone.now()
+            aujourdhui_confirmation = timezone.localdate()
+            duree = facture.periode_fin - facture.periode_debut
+            with transaction.atomic():
+                paiement_verr = (
+                    PaiementAbonnement.objects.select_for_update()
+                    .select_related("facture__abonnement", "facture__entreprise")
+                    .get(pk=paiement.pk)
+                )
+                paiement_verr.statut = PaiementAbonnement.Statut.CONFIRME
+                paiement_verr.mode = PaiementAbonnement.Mode.AUTRE
+                paiement_verr.paye_le = maintenant
+                paiement_verr.save(update_fields=["statut", "mode", "paye_le", "modifie_le"])
+
+                facture_verr = paiement_verr.facture
+                facture_verr.statut = Facture.Statut.PAYEE
+                facture_verr.save(update_fields=["statut", "modifie_le"])
+
+                abo_verr = facture_verr.abonnement
+                base_date = (
+                    max(aujourdhui_confirmation, abo_verr.date_fin)
+                    if abo_verr.statut == Abonnement.Statut.ACTIF and abo_verr.date_fin
+                    else aujourdhui_confirmation
+                )
+                if abo_verr.statut != Abonnement.Statut.ACTIF:
+                    abo_verr.date_debut = aujourdhui_confirmation
+                abo_verr.date_fin = base_date + duree
+                abo_verr.statut = Abonnement.Statut.ACTIF
+                abo_verr.plan = plan
+                abo_verr.lecture_seule_depuis = None
+                abo_verr.save(
+                    update_fields=[
+                        "statut",
+                        "date_debut",
+                        "date_fin",
+                        "plan",
+                        "lecture_seule_depuis",
+                        "modifie_le",
+                    ]
+                )
+
+                ent_verr = facture_verr.entreprise
+                if ent_verr.statut != StatutEntreprise.ACTIF:
+                    ent_verr.statut = StatutEntreprise.ACTIF
+                    ent_verr.save(update_fields=["statut"])
+
+                journaliser(
+                    action=ActionAudit.VALIDATION,
+                    type_entite="PaiementAbonnement",
+                    entite_id=paiement_verr.id,
+                    valeur_avant={"statut": PaiementAbonnement.Statut.INITIE},
+                    valeur_apres={
+                        "statut": PaiementAbonnement.Statut.CONFIRME,
+                        "facture": facture_verr.numero,
+                        "forfait": plan.code,
+                        "cycle": cycle,
+                        "montant_fcfa": paiement_verr.montant_fcfa,
+                    },
+                )
+
+            return {
+                "transaction_id": ref_unique,
+                "payment_url": payment_url,
+                "payment_token": payment_token,
+                "numero_facture": facture.numero,
+                "facture_id": str(facture.pk),
+                "facture_url": f"/api/v1/factures/{facture.pk}/",
+                "facture_pdf_url": f"/api/v1/factures/{facture.pk}/pdf/",
+                "montant_fcfa": paiement.montant_fcfa,
+                "forfait": plan.libelle,
+                "cycle": cycle,
+                "mode_simulation": True,
+                "active_immediatement": True,
+                "statut": "CONFIRME",
+                "date_fin": abo_verr.date_fin.isoformat(),
+            }
+
         return {
             "transaction_id": ref_unique,
             "payment_url": payment_url,
@@ -280,6 +364,9 @@ class PaiementAbonnementService:
             "forfait": plan.libelle,
             "cycle": cycle,
             "mode_simulation": client.est_en_mode_simulation,
+            "active_immediatement": False,
+            "statut": "INITIE",
+            "date_fin": None,
         }
 
     @classmethod

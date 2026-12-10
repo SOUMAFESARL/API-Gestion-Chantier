@@ -73,6 +73,18 @@ class DocumentPartagePublicSerializer(serializers.Serializer):
     destinataire = serializers.CharField(read_only=True)
     note = serializers.CharField(read_only=True)
     entreprise_nom = serializers.CharField(read_only=True)
+    entreprise_nom_commercial = serializers.CharField(
+        read_only=True, required=False, allow_blank=True, default=""
+    )
+    entreprise_logo = serializers.CharField(
+        read_only=True, required=False, allow_blank=True, default=""
+    )
+    entreprise_logo_1x = serializers.CharField(
+        read_only=True, required=False, allow_blank=True, default=""
+    )
+    couleur_primaire = serializers.CharField(
+        read_only=True, required=False, allow_blank=True, default=""
+    )
     projet_nom = serializers.CharField(read_only=True)
     projet_reference = serializers.CharField(read_only=True)
     document = _DocumentResumePublicSerializer(read_only=True)

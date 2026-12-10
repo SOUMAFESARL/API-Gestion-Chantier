@@ -206,12 +206,36 @@ class ActivationView(APIView):
             mot_de_passe=donnees["mot_de_passe"],
         )
 
-        # 202 et `suivi` restent ceux du contrat : l'écran d'attente sonde `etat/{suivi}/`, qui
-        # répond `PRET` dès le premier appel.
-        return Response(
-            {"suivi": str(demande.pk), "statut": "PRET"},
-            status=status.HTTP_202_ACCEPTED,
-        )
+        payload = {"suivi": str(demande.pk), "statut": "PRET"}
+
+        if demande.entreprise_id:
+            from apps.accounts.models import Utilisateur
+            from apps.accounts.services.authentification import (
+                duree_acces_en_secondes,
+                emettre_jetons,
+                profil_de_connexion,
+            )
+            from apps.core.contexte import contexte_entreprise
+
+            with contexte_entreprise(demande.entreprise):
+                dirigeant = Utilisateur.objects.filter(
+                    entreprise_id=demande.entreprise_id,
+                    email__iexact=demande.email,
+                ).first()
+                if dirigeant is not None:
+                    jetons = emettre_jetons(dirigeant, origine="WEB")
+                    payload.update(
+                        {
+                            "access": jetons["access"],
+                            "refresh": jetons["refresh"],
+                            "expire_dans": duree_acces_en_secondes(),
+                            "utilisateur": profil_de_connexion(dirigeant),
+                        }
+                    )
+
+        reponse = Response(payload, status=status.HTTP_202_ACCEPTED)
+        reponse["Cache-Control"] = "no-store"
+        return reponse
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -257,10 +281,11 @@ class EtatProvisionnementView(APIView):
         if demande.statut == DemandeInscription.Statut.ACTIVEE and demande.entreprise_id:
             from django.conf import settings
 
+            import urllib.parse
+
             origine = request.headers.get("Origin") or request.headers.get("Referer") or ""
-            if "localhost" in origine or "127.0.0.1" in origine:
-                import urllib.parse
-                parsed = urllib.parse.urlparse(origine)
+            parsed = urllib.parse.urlparse(origine) if origine else None
+            if parsed and parsed.scheme in {"http", "https"} and parsed.hostname in {"localhost", "127.0.0.1"}:
                 base_url = f"{parsed.scheme}://{parsed.netloc}"
             else:
                 base_url = getattr(settings, "FRONTEND_URL", "http://localhost:3000").rstrip("/")

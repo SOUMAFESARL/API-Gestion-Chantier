@@ -159,7 +159,7 @@ def ouvrir_partage_public(jeton: str):
             raise Http404("Lien de partage introuvable.")
 
         if "ged" not in codes_modules_actifs(partage.entreprise):
-            raise PartageExpire()
+            raise PartageExpire(entreprise=partage.entreprise)
 
         document = (
             Document.tous_objets.select_related("projet", "entreprise")
@@ -172,11 +172,11 @@ def ouvrir_partage_public(jeton: str):
             or document.supprime_le is not None
             or document.projet.supprime_le is not None
         ):
-            raise PartageExpire()
+            raise PartageExpire(entreprise=partage.entreprise)
 
         version_active: VersionDocument | None = document.derniere_version
         if version_active is None or not version_active.fichier:
-            raise PartageExpire()
+            raise PartageExpire(entreprise=partage.entreprise)
 
         yield partage, document, version_active
 

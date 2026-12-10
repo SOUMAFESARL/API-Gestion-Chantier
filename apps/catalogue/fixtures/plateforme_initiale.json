@@ -6608,5 +6608,336 @@
    "logo": "",
    "modifie_le": "2026-10-16T18:17:08.131Z"
   }
+ },
+ {
+  "model": "catalogue.cataloguemodule",
+  "pk": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "code": "etudes",
+   "libelle": "Études & Visas",
+   "description": "Dossiers d'études techniques, circuit de validation à 3 étapes (BET, normalisation des risques, maîtrise d'œuvre) et visas BPE.",
+   "ordre": 7,
+   "icone": "file-check-2",
+   "est_actif": true
+  }
+ },
+ {
+  "model": "catalogue.cataloguepermission",
+  "pk": "ec2168ff-c84f-56b8-9bca-cfa934b52e72",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "code": "chantier.arbitrer_conflits_equipes",
+   "libelle": "Arbitrer et acquitter un conflit de pointage d'équipe",
+   "description": "Arbitrer et acquitter un conflit de pointage d'équipe",
+   "ordre": 3,
+   "est_actif": true,
+   "reservee_administration": false,
+   "modules": [
+    "d1086db5-0ff4-4d71-b63a-36edb9ec8c43"
+   ]
+  }
+ },
+ {
+  "model": "catalogue.cataloguepermission",
+  "pk": "4e24abfa-a126-5b0d-9839-56715696fbaf",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "code": "etudes.lire",
+   "libelle": "Consulter l'espace études et le suivi des visas",
+   "description": "Consulter l'espace études et le suivi des visas",
+   "ordre": 1,
+   "est_actif": true,
+   "reservee_administration": false,
+   "modules": [
+    "90fd71ac-736c-58af-9c3b-c50a4d91ebb8"
+   ]
+  }
+ },
+ {
+  "model": "catalogue.cataloguepermission",
+  "pk": "dc4be7ba-2dbf-5f01-ab09-bceaf8ddd8d8",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "code": "etudes.gerer",
+   "libelle": "Créer et configurer les dossiers d'études, leur portée et les liaisons au découpage",
+   "description": "Créer et configurer les dossiers d'études, leur portée et les liaisons au découpage",
+   "ordre": 2,
+   "est_actif": true,
+   "reservee_administration": false,
+   "modules": [
+    "90fd71ac-736c-58af-9c3b-c50a4d91ebb8"
+   ]
+  }
+ },
+ {
+  "model": "catalogue.cataloguepermission",
+  "pk": "e6894fe5-df24-5a7e-8401-a425d65a64b2",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "code": "etudes.deposer",
+   "libelle": "Déposer un livrable ou une nouvelle version d'étude",
+   "description": "Déposer un livrable ou une nouvelle version d'étude",
+   "ordre": 2,
+   "est_actif": true,
+   "reservee_administration": false,
+   "modules": [
+    "90fd71ac-736c-58af-9c3b-c50a4d91ebb8"
+   ]
+  }
+ },
+ {
+  "model": "catalogue.cataloguepermission",
+  "pk": "d04d7aef-0b11-55d0-ab26-fa3e90ca3d57",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "code": "etudes.viser_normalisation",
+   "libelle": "Viser au titre du Bureau de normalisation des risques",
+   "description": "Viser au titre du Bureau de normalisation des risques",
+   "ordre": 3,
+   "est_actif": true,
+   "reservee_administration": false,
+   "modules": [
+    "90fd71ac-736c-58af-9c3b-c50a4d91ebb8"
+   ]
+  }
+ },
+ {
+  "model": "catalogue.cataloguepermission",
+  "pk": "251abf4d-f824-5d7d-bfd3-b596020ac05e",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "code": "etudes.viser_moe",
+   "libelle": "Viser au titre de la Maîtrise d'œuvre",
+   "description": "Viser au titre de la Maîtrise d'œuvre",
+   "ordre": 3,
+   "est_actif": true,
+   "reservee_administration": false,
+   "modules": [
+    "90fd71ac-736c-58af-9c3b-c50a4d91ebb8"
+   ]
+  }
+ },
+ {
+  "model": "catalogue.cataloguepermission",
+  "pk": "33b83cf7-c199-5d46-a5b4-fe760eb89244",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "code": "etudes.enregistrer_visa_tiers",
+   "libelle": "Enregistrer le retour officiel d'un tiers hors plateforme",
+   "description": "Enregistrer le retour officiel d'un tiers hors plateforme",
+   "ordre": 3,
+   "est_actif": true,
+   "reservee_administration": false,
+   "modules": [
+    "90fd71ac-736c-58af-9c3b-c50a4d91ebb8"
+   ]
+  }
+ },
+ {
+  "model": "catalogue.cataloguepermission",
+  "pk": "f9d099aa-8d6c-5b27-ad1e-0ba47a1874c1",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "code": "etudes.deroger_verrou_travaux",
+   "libelle": "Autoriser exceptionnellement le démarrage des travaux avant validation finale",
+   "description": "Autoriser exceptionnellement le démarrage des travaux avant validation finale",
+   "ordre": 3,
+   "est_actif": true,
+   "reservee_administration": false,
+   "modules": [
+    "90fd71ac-736c-58af-9c3b-c50a4d91ebb8"
+   ]
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "5460fc54-ee0b-5685-a27c-f094c64c43c9",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "0e9bddd7-59ac-4df9-a541-5cb12e79f788",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "5553d376-9634-5410-bfbb-7c5d4deb29f9",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "259ba6dc-2973-428d-bc97-7f299ed2fc0d",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "16c93299-6c5a-52a2-8530-5c3ea2b4182d",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "31647ccd-fd4f-4bb5-a9f8-de7b18e6c2c8",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "18963119-6630-5f58-8a85-7b0878bd9c07",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "3f697819-c658-4dd5-a189-d4fbf1a94014",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "1523c5c0-61cc-5d40-9940-3f8a82168a58",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "4f9ede71-1360-457c-8ac7-d9af1b0b5dac",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "40018b60-d41e-585c-b543-1aa4d3f90acf",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "6696c2ef-1367-4485-b7d4-0e9e14df84d4",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "973e6195-e1b1-55d8-af48-56e8baf90aa3",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "91143fe6-12ea-405c-a2a9-0594550ffd90",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "d152079c-1be3-55a3-96ff-97043f8b3c1d",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "a2a7eb6d-a73c-43bc-9ad0-d08eb6c697be",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "1a6ea33a-cc0b-5d0b-aea7-31dc736b6a77",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "b56b0377-7a55-4687-8049-a0a7595ef378",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "b21f5dee-e811-5f7c-9874-dea79d427c4e",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "d03ebe8a-77ed-463a-b328-6d9284518ae9",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
+ },
+ {
+  "model": "catalogue.modelerolemodule",
+  "pk": "4c3a53f4-4cd5-5744-b10d-5af34c20f0e0",
+  "fields": {
+   "cree_le": "2026-12-10T10:00:00.000Z",
+   "modifie_le": "2026-12-10T10:00:00.000Z",
+   "cree_par": null,
+   "supprime_le": null,
+   "supprime_par": null,
+   "modele_role": "e91deff7-029d-425b-8a01-75681a12348e",
+   "module": "90fd71ac-736c-58af-9c3b-c50a4d91ebb8",
+   "module_code": "etudes"
+  }
  }
 ]

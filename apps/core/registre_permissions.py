@@ -80,6 +80,12 @@ REGISTRE: dict[str, DefPermission] = {
         DefPermission(
             "chantier.synthese_approuver", "chantier", 3, "Approuver la synthèse de la semaine"
         ),
+        DefPermission(
+            "chantier.arbitrer_conflits_equipes",
+            "chantier",
+            3,
+            "Arbitrer et acquitter un conflit de pointage d'équipe",
+        ),
         DefPermission("tiers.lire", "tiers", 1, "Consulter les tiers"),
         DefPermission("tiers.ecrire", "tiers", 2, "Créer / modifier les tiers"),
         DefPermission("pilotage.lire", "pilotage", 1, "Tableaux de bord"),
@@ -208,6 +214,49 @@ REGISTRE: dict[str, DefPermission] = {
             "stock",
             3,
             "Valider un inventaire physique",
+        ),
+        # A2 Études & Visas
+        DefPermission(
+            "etudes.lire",
+            "etudes",
+            1,
+            "Consulter l'espace études et le suivi des visas",
+        ),
+        DefPermission(
+            "etudes.gerer",
+            "etudes",
+            2,
+            "Créer et configurer les dossiers d'études, leur portée et les liaisons au découpage",
+        ),
+        DefPermission(
+            "etudes.deposer",
+            "etudes",
+            2,
+            "Déposer un livrable ou une nouvelle version d'étude",
+        ),
+        DefPermission(
+            "etudes.viser_normalisation",
+            "etudes",
+            3,
+            "Viser au titre du Bureau de normalisation des risques",
+        ),
+        DefPermission(
+            "etudes.viser_moe",
+            "etudes",
+            3,
+            "Viser au titre de la Maîtrise d'œuvre",
+        ),
+        DefPermission(
+            "etudes.enregistrer_visa_tiers",
+            "etudes",
+            3,
+            "Enregistrer le retour officiel d'un tiers hors plateforme",
+        ),
+        DefPermission(
+            "etudes.deroger_verrou_travaux",
+            "etudes",
+            3,
+            "Autoriser exceptionnellement le démarrage des travaux avant validation finale",
         ),
         DefPermission(
             "administration.collaborateurs_voir",

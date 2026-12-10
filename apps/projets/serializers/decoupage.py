@@ -8,7 +8,7 @@ from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from apps.core.enums import TypeBordereau, UniteMesure
+from apps.core.enums import NatureElement, TypeBordereau, UniteMesure
 from apps.projets.models import ModeMesure, TypeDependance
 from apps.projets.serializers.execution import ModeExecutionField
 
@@ -170,6 +170,9 @@ class ElementCreationSerializer(serializers.Serializer):
     niveau_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     libelle = serializers.CharField(max_length=200)
     code = serializers.CharField(max_length=30, required=False, allow_blank=True, default="")
+    nature = serializers.ChoiceField(
+        choices=NatureElement.choices, required=False, default=NatureElement.TRAVAUX
+    )
     mode_mesure = serializers.ChoiceField(choices=ModeMesure.choices, required=False)
     unite = serializers.ChoiceField(
         choices=UniteMesure.choices, required=False, allow_blank=True, allow_null=True
@@ -200,6 +203,7 @@ class ElementCreationSerializer(serializers.Serializer):
 class ElementModificationSerializer(serializers.Serializer):
     libelle = serializers.CharField(max_length=200, required=False)
     code = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    nature = serializers.ChoiceField(choices=NatureElement.choices, required=False)
     ordre = serializers.IntegerField(required=False, min_value=0)
     mode_mesure = serializers.ChoiceField(choices=ModeMesure.choices, required=False)
     unite = serializers.ChoiceField(choices=UniteMesure.choices, required=False, allow_null=True)
@@ -255,6 +259,7 @@ class DeplacementSerializer(serializers.Serializer):
 class EnfantDetailSerializer(serializers.Serializer):
     libelle = serializers.CharField(max_length=200)
     code = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    nature = serializers.ChoiceField(choices=NatureElement.choices, required=False)
     mode_mesure = serializers.ChoiceField(choices=ModeMesure.choices, required=False)
     unite = serializers.ChoiceField(choices=UniteMesure.choices, required=False)
     quantite_prevue = serializers.DecimalField(

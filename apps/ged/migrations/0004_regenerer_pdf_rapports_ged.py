@@ -20,8 +20,7 @@ def regenerer_pdf_rapports_ged(apps, schema_editor):
                     statut=StatutRapport.APPROUVE,
                     supprime_le__isnull=True,
                 )
-                .select_related("projet", "entreprise", "auteur", "valide_par")
-                .prefetch_related("journal_chantier")
+                .select_related("projet", "entreprise", "auteur", "valide_par", "journal")
             )
             for rapport in rapports:
                 archiver_rapport_approuve(

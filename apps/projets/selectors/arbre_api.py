@@ -118,6 +118,7 @@ def representer_case(
     donnees = {
         **base,
         "code": element.code,
+        "nature": element.nature,
         "ordre": element.ordre,
         "est_actif": element.est_actif,
         "statut": element.statut,

@@ -50,8 +50,7 @@ class Projet(ModeleEntreprise):
         _("type de projet"),
         max_length=10,
         choices=NatureProjet.choices,
-        blank=True,
-        default="",
+        default=NatureProjet.PRIVE,
         db_index=True,
     )
     # Code d'une entrée des référentiels (plateforme ou entreprise) — plus de liste figée.

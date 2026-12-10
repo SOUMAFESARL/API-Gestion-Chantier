@@ -154,7 +154,12 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.voir_montants",
             "projets.referentiels_ajouter",
         ),
-        "chantier": ("chantier.lire", "chantier.rediger", "chantier.valider"),
+        "chantier": (
+            "chantier.lire",
+            "chantier.rediger",
+            "chantier.valider",
+            "chantier.arbitrer_conflits_equipes",
+        ),
         "pilotage": ("pilotage.lire", "pilotage.voir_montants"),
         "tiers": ("tiers.lire", "tiers.ecrire"),
         "ged": (
@@ -200,6 +205,15 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "stock.inventaire_realiser",
             "stock.inventaire_valider",
         ),
+        "etudes": (
+            "etudes.lire",
+            "etudes.gerer",
+            "etudes.deposer",
+            "etudes.viser_normalisation",
+            "etudes.viser_moe",
+            "etudes.enregistrer_visa_tiers",
+            "etudes.deroger_verrou_travaux",
+        ),
     },
     "AD": {
         "projets": (
@@ -212,7 +226,12 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.gerer_equipes",
             "projets.referentiels_ajouter",
         ),
-        "chantier": ("chantier.lire", "chantier.rediger", "chantier.valider"),
+        "chantier": (
+            "chantier.lire",
+            "chantier.rediger",
+            "chantier.valider",
+            "chantier.arbitrer_conflits_equipes",
+        ),
         "pilotage": ("pilotage.lire",),
         "tiers": ("tiers.lire", "tiers.ecrire"),
         "ged": (
@@ -245,6 +264,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "stock.da_lire",
             "stock.bc_lire",
         ),
+        "etudes": ("etudes.lire",),
     },
     "DO": {
         "projets": (
@@ -257,7 +277,12 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.referentiels_ajouter",
             "projets.alertes_elevees",
         ),
-        "chantier": ("chantier.lire", "chantier.rediger", "chantier.valider"),
+        "chantier": (
+            "chantier.lire",
+            "chantier.rediger",
+            "chantier.valider",
+            "chantier.arbitrer_conflits_equipes",
+        ),
         "pilotage": ("pilotage.lire",),
         "tiers": ("tiers.lire", "tiers.ecrire"),
         "ged": (
@@ -284,6 +309,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "stock.bc_emettre",
             "stock.bc_lire",
         ),
+        "etudes": ("etudes.lire", "etudes.gerer"),
     },
     "DF": {
         "projets": ("projets.lire", "projets.voir_montants", "projets.voir_tout"),
@@ -307,6 +333,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "stock.da_lire",
             "stock.bc_lire",
         ),
+        "etudes": ("etudes.lire",),
     },
     "CP": {
         "projets": (
@@ -329,7 +356,12 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.avenants_gerer",
         ),
         # Le chef de projet approuve ; il n'écrit plus le journal (30/10/2026).
-        "chantier": ("chantier.lire", "chantier.approuver", "chantier.synthese_approuver"),
+        "chantier": (
+            "chantier.lire",
+            "chantier.approuver",
+            "chantier.synthese_approuver",
+            "chantier.arbitrer_conflits_equipes",
+        ),
         "pilotage": ("pilotage.lire",),
         "tiers": ("tiers.lire",),
         "ged": (
@@ -367,6 +399,12 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "stock.brv_valider_cp",
             "stock.transfert_inter_chantiers",
             "stock.inventaire_valider",
+        ),
+        "etudes": (
+            "etudes.lire",
+            "etudes.gerer",
+            "etudes.deposer",
+            "etudes.enregistrer_visa_tiers",
         ),
     },
     "CT": {
@@ -404,11 +442,11 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "stock.lire",
             "stock.bc_lire",
             "stock.brv_valider_ct",
-            "stock.brv_valider_cp",
             "stock.justificatif_uploader",
             "stock.mouvement_manuel_creer",
             "stock.transfert_inter_lots",
         ),
+        "etudes": ("etudes.lire",),
     },
     "CC": {
         "projets": ("projets.lire",),
@@ -429,6 +467,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "ged.deposer_divers",
         ),
         "stock": (),
+        "etudes": (),
     },
     "MAG": {
         "projets": (),
@@ -453,6 +492,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "stock.mouvement_manuel_creer",
             "stock.inventaire_realiser",
         ),
+        "etudes": (),
     },
     "BAI": {
         "projets": ("projets.lire", "projets.voir_tout"),
@@ -476,6 +516,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "ged.deposer_photos",
         ),
         "stock": (),
+        "etudes": ("etudes.lire",),
     },
     "VI": {
         "projets": ("projets.lire", "projets.voir_tout"),
@@ -491,6 +532,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "ged.voir_photos",
         ),
         "stock": (),
+        "etudes": ("etudes.lire",),
     },
 }
 

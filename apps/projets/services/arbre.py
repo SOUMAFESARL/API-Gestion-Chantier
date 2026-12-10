@@ -370,7 +370,7 @@ def modifier_element(
     if "mode_execution" in donnees:
         _verifier_mode_modifiable(arbre, element, donnees["mode_execution"] or "")
 
-    for nom in (*CHAMPS_MESURE, *CHAMPS_MONTANTS, "mode_execution", "type_bordereau"):
+    for nom in (*CHAMPS_MESURE, *CHAMPS_MONTANTS, "mode_execution", "type_bordereau", "nature"):
         if nom not in donnees:
             continue
         valeur = donnees[nom]

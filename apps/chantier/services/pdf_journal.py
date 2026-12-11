@@ -20,6 +20,8 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
+from reportlab.lib.utils import simpleSplit
+from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     Image as RLImage,
@@ -34,6 +36,7 @@ from reportlab.platypus import (
 )
 
 from apps.chantier.selectors import journal as sel_journal
+from apps.entreprises.selectors import entreprise_courante
 from apps.projets.models import ParametresDocuments
 from apps.projets.services import parametres_documents as svc_docs
 
@@ -50,6 +53,157 @@ C_PRIMAIRE_900 = colors.HexColor("#7C2D12")
 C_PRIMAIRE_50 = colors.HexColor("#FFF7ED")
 C_PRIMAIRE_100 = colors.HexColor("#FFEDD5")
 C_PRIMAIRE_200 = colors.HexColor("#FED7AA")
+
+_COULEUR_PRIMAIRE_DEFAUT = "#F97316"
+_CONTRASTE_MIN_WCAG_AA = 4.5
+_ARDOISE_SECOURS_H = 197
+_ARDOISE_SECOURS_S = 14
+
+
+def _hex_vers_rgb(valeur: str | None) -> tuple[int, int, int] | None:
+    if not valeur:
+        return None
+    propre = valeur.strip().lstrip("#")
+    if len(propre) == 3:
+        try:
+            return (
+                int(propre[0] * 2, 16),
+                int(propre[1] * 2, 16),
+                int(propre[2] * 2, 16),
+            )
+        except ValueError:
+            return None
+    if len(propre) == 6:
+        try:
+            return (
+                int(propre[0:2], 16),
+                int(propre[2:4], 16),
+                int(propre[4:6], 16),
+            )
+        except ValueError:
+            return None
+    return None
+
+
+def _rgb_vers_hex(r: float, g: float, b: float) -> str:
+    def _borner(v: float) -> int:
+        return max(0, min(255, round(v)))
+
+    return f"#{_borner(r):02X}{_borner(g):02X}{_borner(b):02X}"
+
+
+def _rgb_vers_hsl(r: int, g: int, b: int) -> tuple[int, int, int]:
+    r_n = r / 255.0
+    g_n = g / 255.0
+    b_n = b / 255.0
+    vmax = max(r_n, g_n, b_n)
+    vmin = min(r_n, g_n, b_n)
+    delta = vmax - vmin
+    h = 0.0
+    s = 0.0
+    lum = (vmax + vmin) / 2.0
+
+    if delta != 0:
+        s = delta / (2.0 - vmax - vmin) if lum > 0.5 else delta / (vmax + vmin)
+        if vmax == r_n:
+            h = ((g_n - b_n) / delta + (6.0 if g_n < b_n else 0.0)) / 6.0
+        elif vmax == g_n:
+            h = ((b_n - r_n) / delta + 2.0) / 6.0
+        else:
+            h = ((r_n - g_n) / delta + 4.0) / 6.0
+
+    return round(h * 360), round(s * 100), round(lum * 100)
+
+
+def _hsl_vers_rgb(h: int, s: int, lum: int) -> tuple[int, int, int]:
+    h_n = ((h % 360) + 360) % 360 / 360.0
+    s_n = max(0, min(100, s)) / 100.0
+    l_n = max(0, min(100, lum)) / 100.0
+
+    if s_n == 0:
+        v = round(l_n * 255)
+        return v, v, v
+
+    def _hue2rgb(p: float, q: float, t: float) -> float:
+        if t < 0:
+            t += 1.0
+        if t > 1:
+            t -= 1.0
+        if t < 1.0 / 6.0:
+            return p + (q - p) * 6.0 * t
+        if t < 0.5:
+            return q
+        if t < 2.0 / 3.0:
+            return p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        return p
+
+    q = l_n * (1.0 + s_n) if l_n < 0.5 else l_n + s_n - l_n * s_n
+    p = 2.0 * l_n - q
+    return (
+        round(_hue2rgb(p, q, h_n + 1.0 / 3.0) * 255),
+        round(_hue2rgb(p, q, h_n) * 255),
+        round(_hue2rgb(p, q, h_n - 1.0 / 3.0) * 255),
+    )
+
+
+def _luminance_relative(r: int, g: int, b: int) -> float:
+    def _lin(c: int) -> float:
+        s = c / 255.0
+        return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def _ratio_contraste(rgb_a: tuple[int, int, int], rgb_b: tuple[int, int, int]) -> float:
+    lum_a = _luminance_relative(*rgb_a)
+    lum_b = _luminance_relative(*rgb_b)
+    return (max(lum_a, lum_b) + 0.05) / (min(lum_a, lum_b) + 0.05)
+
+
+def _ajuster_luminosite_wcag_aa(
+    h: int, s: int, l_initial: int
+) -> tuple[tuple[int, int, int], int]:
+    teinte = h
+    saturation = s
+    lum = min(l_initial, 50)
+    if saturation < 5 and l_initial > 85:
+        teinte = _ARDOISE_SECOURS_H
+        saturation = _ARDOISE_SECOURS_S
+        lum = 28
+
+    candidat = _hsl_vers_rgb(teinte, saturation, lum)
+    while lum > 8 and _ratio_contraste(candidat, (255, 255, 255)) < _CONTRASTE_MIN_WCAG_AA:
+        lum -= 1
+        candidat = _hsl_vers_rgb(teinte, saturation, lum)
+    return candidat, lum
+
+
+def _palette_primaire(hex_base: str | None) -> dict[str, Any]:
+    """Calcule l'échelle 50→900 WCAG AA à partir de `entreprise.couleur_primaire`."""
+    rgb = _hex_vers_rgb(hex_base) or _hex_vers_rgb(_COULEUR_PRIMAIRE_DEFAUT)
+    assert rgb is not None
+    h, s, lum = _rgb_vers_hsl(*rgb)
+    rgb_500, l500 = _ajuster_luminosite_wcag_aa(h, s, lum)
+    s_eff = _ARDOISE_SECOURS_S if (s < 5 and lum > 85) else s
+    h_eff = _ARDOISE_SECOURS_H if (s < 5 and lum > 85) else h
+
+    rgb_50 = _hsl_vers_rgb(h_eff, min(s_eff, 55), 97)
+    rgb_100 = _hsl_vers_rgb(h_eff, max(s_eff - 20, 18), 92)
+    rgb_200 = _hsl_vers_rgb(h_eff, max(s_eff - 12, 20), 83)
+    rgb_600 = _hsl_vers_rgb(h_eff, s_eff, max(l500 - 6, 14))
+    rgb_700 = _hsl_vers_rgb(h_eff, s_eff, max(l500 - 11, 10))
+    rgb_900 = _hsl_vers_rgb(h_eff, s_eff, max(l500 - 21, 6))
+
+    return {
+        "50": colors.HexColor(_rgb_vers_hex(*rgb_50)),
+        "100": colors.HexColor(_rgb_vers_hex(*rgb_100)),
+        "200": colors.HexColor(_rgb_vers_hex(*rgb_200)),
+        "500": colors.HexColor(_rgb_vers_hex(*rgb_500)),
+        "600": colors.HexColor(_rgb_vers_hex(*rgb_600)),
+        "700": colors.HexColor(_rgb_vers_hex(*rgb_700)),
+        "900": colors.HexColor(_rgb_vers_hex(*rgb_900)),
+        "rgb_50": rgb_50,
+    }
 
 C_FOND_PAGE = colors.white
 C_N50 = colors.HexColor("#FAF9F7")
@@ -111,14 +265,14 @@ _MOIS_FR = (
 _SITUATIONS = {
     "NON_SOUMIS": ("Non soumis", "neutre"),
     "SOUMIS": ("Soumis", "info"),
-    "VALIDE": ("Validé", "avertissement"),
+    "VALIDE": ("Validé", "primaire"),
     "APPROUVE": ("Approuvé", "positif"),
     "REJETE": ("Rejeté", "danger"),
 }
 
 _ETATS_CIRCUIT = {
     "SIGNE": ("Signé", "positif"),
-    "EN_ATTENTE": ("En attente", "avertissement"),
+    "EN_ATTENTE": ("En attente", "primaire"),
     "A_VENIR": ("À venir", "neutre"),
     "REJETE": ("Rejeté", "danger"),
 }
@@ -310,7 +464,15 @@ def _fmt_horodatage(iso_dt: str | datetime | None) -> str:
         return _propre(iso_dt)
 
 
-def _styles() -> dict[str, ParagraphStyle]:
+def _couleurs_ton(ton: str, palette: dict[str, Any] | None = None):
+    if ton == "primaire" and palette is not None:
+        return (palette["700"], palette["50"], palette["200"])
+    if ton == "primaire":
+        return (C_PRIMAIRE_700, C_PRIMAIRE_50, C_PRIMAIRE_200)
+    return TINT_TONS.get(ton, TINT_TONS["neutre"])
+
+
+def _styles(palette: dict[str, Any]) -> dict[str, ParagraphStyle]:
     return {
         "etp_mention": ParagraphStyle(
             "etp_mention",
@@ -319,19 +481,18 @@ def _styles() -> dict[str, ParagraphStyle]:
             leading=9.5,
             textColor=C_N600,
         ),
-        "etp_titre_droit": ParagraphStyle(
-            "etp_titre_droit",
+        "doc_type": ParagraphStyle(
+            "doc_type",
             fontName="Helvetica-Bold",
-            fontSize=7.5,
-            leading=9.5,
-            alignment=2,
-            textColor=C_PRIMAIRE_900,
+            fontSize=16.5,
+            leading=20,
+            textColor=palette["900"],
         ),
         "doc_titre": ParagraphStyle(
             "doc_titre",
             fontName="Helvetica-Bold",
-            fontSize=12.5,
-            leading=15.5,
+            fontSize=11.5,
+            leading=14.5,
             textColor=C_N900,
         ),
         "doc_sous_titre": ParagraphStyle(
@@ -344,9 +505,9 @@ def _styles() -> dict[str, ParagraphStyle]:
         "badge": ParagraphStyle(
             "badge",
             fontName="Helvetica-Bold",
-            fontSize=7.2,
-            leading=9,
-            alignment=1,
+            fontSize=7.5,
+            leading=9.5,
+            alignment=0,
             textColor=C_N700,
         ),
         "banniere_arret": ParagraphStyle(
@@ -362,7 +523,7 @@ def _styles() -> dict[str, ParagraphStyle]:
             fontSize=7.5,
             leading=9.5,
             alignment=1,
-            textColor=colors.white,
+            textColor=palette["700"],
         ),
         "sec_titre": ParagraphStyle(
             "sec_titre",
@@ -458,6 +619,27 @@ def _styles() -> dict[str, ParagraphStyle]:
             alignment=2,
             textColor=C_N900,
         ),
+        "td_mono": ParagraphStyle(
+            "td_mono",
+            fontName="Courier",
+            fontSize=7.2,
+            leading=9.4,
+            textColor=C_N700,
+        ),
+        "td_err": ParagraphStyle(
+            "td_err",
+            fontName="Helvetica",
+            fontSize=7.5,
+            leading=9.8,
+            textColor=TINT_TONS["danger"][0],
+        ),
+        "td_warn": ParagraphStyle(
+            "td_warn",
+            fontName="Helvetica",
+            fontSize=7.5,
+            leading=9.8,
+            textColor=TINT_TONS["avertissement"][0],
+        ),
         "lot_bandeau": ParagraphStyle(
             "lot_bandeau",
             fontName="Helvetica-Bold",
@@ -475,7 +657,7 @@ def _styles() -> dict[str, ParagraphStyle]:
         ),
         "note_quote": ParagraphStyle(
             "note_quote",
-            fontName="Helvetica-Oblique",
+            fontName="Helvetica",
             fontSize=8.2,
             leading=11.5,
             textColor=C_N800,
@@ -532,38 +714,35 @@ def _styles() -> dict[str, ParagraphStyle]:
     }
 
 
-def _pill(texte: str, ton: str, st: dict[str, ParagraphStyle], *, largeur: float | None = None):
-    fg, bg, brd = TINT_TONS.get(ton, TINT_TONS["neutre"])
+def _pill(
+    texte: str,
+    ton: str,
+    st: dict[str, ParagraphStyle],
+    *,
+    palette: dict[str, Any] | None = None,
+    align: int = 0,
+    largeur: float | None = None,
+) -> Paragraph:
+    """Badge texte coloré sans fond ni bordure, conforme à la charte §7.7."""
+    _ = largeur
+    fg, _bg, _brd = _couleurs_ton(ton, palette)
     style = ParagraphStyle(
-        f"pill_{ton}",
+        f"pill_{ton}_{align}",
         parent=st["badge"],
+        alignment=align,
         textColor=fg,
     )
-    largeur_calc = largeur or max(len(texte) * 4.2 + 12, 44)
-    tbl = Table([[Paragraph(_esc(texte), style)]], colWidths=[min(largeur_calc, 130)])
-    tbl.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), bg),
-                ("BOX", (0, 0), (-1, -1), 0.5, brd),
-                ("TOPPADDING", (0, 0), (-1, -1), 2),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("ROUNDEDCORNERS", [3, 3, 3, 3]),
-            ]
-        )
-    )
-    return tbl
+    return Paragraph(_esc(texte), style)
 
 
-def _section_header(numero: int, titre: str, st: dict[str, ParagraphStyle]) -> Table:
+def _section_header(
+    numero: int, titre: str, st: dict[str, ParagraphStyle], palette: dict[str, Any]
+) -> Table:
     badge = Table([[Paragraph(str(numero), st["sec_num"])]], colWidths=[16], rowHeights=[15])
     badge.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, -1), C_PRIMAIRE),
+                ("BACKGROUND", (0, 0), (-1, -1), palette["50"]),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("TOPPADDING", (0, 0), (-1, -1), 1),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
@@ -592,35 +771,46 @@ def _section_header(numero: int, titre: str, st: dict[str, ParagraphStyle]) -> T
     return row
 
 
-def _charger_logo_entreprise(entreprise) -> RLImage | None:
+def _charger_logo_entreprise(
+    entreprise, palette: dict[str, Any] | None = None
+) -> RLImage | None:
     if not entreprise:
         return None
-    champ = getattr(entreprise, "logo_original", None) or getattr(entreprise, "logo", None)
-    if not champ or not getattr(champ, "name", None):
-        return None
-    try:
-        with default_storage.open(champ.name, "rb") as f:
-            brut = f.read()
-        im = Image.open(BytesIO(brut))
-        im = ImageOps.exif_transpose(im)
-        if im.mode not in ("RGB", "RGBA"):
-            im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
-        # Convertir RGBA sur fond cartouche #FFF7ED pour compatibilité optimale ReportLab
-        if im.mode == "RGBA":
-            fond = Image.new("RGB", im.size, (255, 247, 237))
-            fond.paste(im, mask=im.split()[3])
-            im = fond
-        buf = BytesIO()
-        im.save(buf, format="PNG")
-        buf.seek(0)
-        w, h = im.size
-        if w <= 0 or h <= 0:
-            return None
-        max_w, max_h = 46 * mm, 13 * mm
-        ratio = min(max_w / w, max_h / h)
-        return RLImage(buf, width=w * ratio, height=h * ratio)
-    except Exception:
-        return None
+    _ = palette
+    fond_rgb = (255, 255, 255)
+    candidats = (
+        getattr(entreprise, "logo_original", None),
+        getattr(entreprise, "logo", None),
+        getattr(entreprise, "logo_1x", None),
+    )
+    for champ in candidats:
+        cle = champ.strip() if isinstance(champ, str) else (getattr(champ, "name", "") or "")
+        if not cle:
+            continue
+        try:
+            with default_storage.open(cle, "rb") as f:
+                brut = f.read()
+            im = Image.open(BytesIO(brut))
+            im = ImageOps.exif_transpose(im)
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
+            # Convertir RGBA sur le fond du cartouche pour compatibilité optimale ReportLab
+            if im.mode == "RGBA":
+                fond = Image.new("RGB", im.size, fond_rgb)
+                fond.paste(im, mask=im.split()[3])
+                im = fond
+            buf = BytesIO()
+            im.save(buf, format="PNG")
+            buf.seek(0)
+            w, h = im.size
+            if w <= 0 or h <= 0:
+                continue
+            max_w, max_h = 46 * mm, 13 * mm
+            ratio = min(max_w / w, max_h / h)
+            return RLImage(buf, width=w * ratio, height=h * ratio)
+        except Exception:
+            continue
+    return None
 
 
 def _decoder_photo(data_uri: str, max_w: float, max_h: float) -> RLImage | None:
@@ -647,47 +837,32 @@ def _decoder_photo(data_uri: str, max_w: float, max_h: float) -> RLImage | None:
         return None
 
 
-def _entete_document(doc_data: dict[str, Any], entreprise, st: dict[str, ParagraphStyle]) -> Table:
-    """Construit le cartouche supérieur identique à `EnTeteDocument` (#FFF7ED + logo + statut)."""
+def _entete_document(
+    doc_data: dict[str, Any], entreprise, st: dict[str, ParagraphStyle], palette: dict[str, Any]
+) -> Table:
+    """En-tête pure d'entreprise (fond blanc) puis bloc titre proéminent."""
     parametres = ParametresDocuments.courant()
     resolu = svc_docs.resoudre_documents(parametres, entreprise)
     lignes_entete = resolu.get("entete", {}).get("lignes") or []
-    logo_img = _charger_logo_entreprise(entreprise)
+    logo_img = (
+        _charger_logo_entreprise(entreprise, palette) if parametres.entete_afficher_logo else None
+    )
 
-    # Rangée 1 : Identité entreprise + mention officielle
+    # Bande haute pure : uniquement l'identité configurée pour l'entreprise (aucun titre dedans).
     gauche_elements: list[Any] = []
     if logo_img is not None:
         gauche_elements.append(logo_img)
         if lignes_entete:
-            gauche_elements.append(Spacer(1, 2))
+            gauche_elements.append(Spacer(1, 2.5))
     if lignes_entete:
-        mentions = "<br/>".join(_esc(ligne) for ligne in lignes_entete[:3])
+        mentions = "<br/>".join(_esc(ligne) for ligne in lignes_entete)
         gauche_elements.append(Paragraph(mentions, st["etp_mention"]))
     elif logo_img is None and entreprise is not None:
         nom_etp = getattr(entreprise, "raison_sociale", "") or getattr(entreprise, "nom", "")
         if nom_etp:
             gauche_elements.append(Paragraph(_esc(nom_etp), st["sig_nom"]))
 
-    gauche_cell = gauche_elements if gauche_elements else Paragraph("", st["etp_mention"])
-    droite_cell = Paragraph(_esc("Journal de chantier quotidien"), st["etp_titre_droit"])
-
-    ligne_etp = Table(
-        [[gauche_cell, droite_cell]],
-        colWidths=[_LARGEUR_UTILE * 0.62, _LARGEUR_UTILE * 0.38 - 16],
-    )
-    ligne_etp.setStyle(
-        TableStyle(
-            [
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]
-        )
-    )
-
-    # Rangée 2 : Titre rapport + badges Statut & Référence
+    # Bloc titre sous l'en-tête : intitulé du document en plus gros caractère puis objet & badges.
     chantier = doc_data["chantier"]
     jour_str = _fmt_date_courte(doc_data["date"])
     titre = f"{chantier['projet_nom']} — rapport du {jour_str}"
@@ -695,54 +870,66 @@ def _entete_document(doc_data: dict[str, Any], entreprise, st: dict[str, Paragra
 
     statut_code = doc_data.get("statut") or "NON_SOUMIS"
     statut_libelle, statut_ton = _SITUATIONS.get(statut_code, (statut_code, "neutre"))
-    pil_statut = _pill(statut_libelle, statut_ton, st, largeur=58)
-
-    badges: list[Any] = [pil_statut]
+    badges: list[Any] = [_pill(statut_libelle, statut_ton, st, palette=palette, align=2)]
     if doc_data.get("reference"):
-        badges.append(Spacer(1, 3))
-        badges.append(_pill(doc_data["reference"], "neutre", st, largeur=78))
+        badges.append(Spacer(1, 2))
+        badges.append(_pill(doc_data["reference"], "neutre", st, palette=palette, align=2))
 
     titre_bloc = Table(
         [
             [
                 [
-                    Paragraph(_esc(titre), st["doc_titre"]),
+                    Paragraph(_esc("Journal de chantier quotidien"), st["doc_type"]),
                     Spacer(1, 2),
+                    Paragraph(_esc(titre), st["doc_titre"]),
+                    Spacer(1, 1.5),
                     Paragraph(_esc(sous_titre), st["doc_sous_titre"]),
                 ],
                 badges,
             ]
         ],
-        colWidths=[_LARGEUR_UTILE - 104, 88],
+        colWidths=[_LARGEUR_UTILE - 144, 128],
     )
     titre_bloc.setStyle(
         TableStyle(
             [
                 ("LEFTPADDING", (0, 0), (-1, -1), 0),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("ALIGN", (1, 0), (1, 0), "RIGHT"),
             ]
         )
     )
 
-    cartouche = Table([[ligne_etp], [titre_bloc]], colWidths=[_LARGEUR_UTILE])
-    cartouche.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), C_PRIMAIRE_50),
-                ("BOX", (0, 0), (-1, -1), 0.7, C_N200),
-                ("LINEABOVE", (0, 1), (-1, 1), 0.6, C_N200),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ("TOPPADDING", (0, 0), (-1, -1), 7),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-                ("ROUNDEDCORNERS", [4, 4, 4, 4]),
-            ]
-        )
-    )
+    if gauche_elements:
+        cartouche = Table([[gauche_elements], [titre_bloc]], colWidths=[_LARGEUR_UTILE])
+        cmds: list[Any] = [
+            ("BACKGROUND", (0, 0), (0, 0), colors.white),
+            ("BACKGROUND", (0, 1), (0, 1), palette["50"]),
+            ("BOX", (0, 0), (-1, -1), 0.7, palette["200"]),
+            ("LINEABOVE", (0, 1), (-1, 1), 0.6, C_N200),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (0, 0), 7),
+            ("BOTTOMPADDING", (0, 0), (0, 0), 7),
+            ("TOPPADDING", (0, 1), (0, 1), 9),
+            ("BOTTOMPADDING", (0, 1), (0, 1), 8),
+            ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+        ]
+    else:
+        cartouche = Table([[titre_bloc]], colWidths=[_LARGEUR_UTILE])
+        cmds = [
+            ("BACKGROUND", (0, 0), (-1, -1), palette["50"]),
+            ("BOX", (0, 0), (-1, -1), 0.7, palette["200"]),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 9),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+            ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+        ]
+    cartouche.setStyle(TableStyle(cmds))
     return cartouche
 
 
@@ -773,10 +960,13 @@ def _banniere_arret(arret: dict[str, Any], st: dict[str, ParagraphStyle]) -> Tab
 
 
 def _carte_infos(
-    lignes: list[tuple[str, str]], largeur: float, st: dict[str, ParagraphStyle]
+    lignes: list[tuple[str, str | Paragraph]], largeur: float, st: dict[str, ParagraphStyle]
 ) -> Table:
     rows = [
-        [Paragraph(_esc(lib), st["kv_label"]), Paragraph(_esc(val or "—"), st["kv_val"])]
+        [
+            Paragraph(_esc(lib), st["kv_label"]),
+            val if isinstance(val, Paragraph) else Paragraph(_esc(val or "—"), st["kv_val"]),
+        ]
         for lib, val in lignes
     ]
     tbl = Table(rows, colWidths=[largeur * 0.38, largeur * 0.62])
@@ -796,39 +986,37 @@ def _carte_infos(
     return tbl
 
 
-def _grille_identification(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> Table:
+def _grille_identification(
+    doc_data: dict[str, Any], st: dict[str, ParagraphStyle], palette: dict[str, Any]
+) -> Table:
     chantier = doc_data["chantier"]
     lots = doc_data.get("lots") or []
     lots_txt = f"{len(lots)} tâche(s) du jour travaillée(s)" if lots else "Aucune tâche du jour"
 
-    intervenants_parts = [f"Réd. : {chantier['redacteur_nom']}"]
-    if doc_data.get("validateurs_nom"):
-        intervenants_parts.append(f"Val. : {doc_data['validateurs_nom']}")
-    if doc_data.get("approbateurs_nom"):
-        intervenants_parts.append(f"Appr. : {doc_data['approbateurs_nom']}")
-
-    gauche = [
+    gauche: list[tuple[str, str | Paragraph]] = [
         ("Projet", chantier.get("projet_nom") or "—"),
         ("Référence projet", chantier.get("projet_reference") or "—"),
         ("Tâches du jour", lots_txt),
+        ("N° de rapport", doc_data.get("reference") or "—"),
         ("Localisation", doc_data.get("localisation") or "—"),
-        ("Intervenants", " · ".join(intervenants_parts)),
     ]
 
     h_deb = doc_data.get("heure_debut") or ""
     h_fin = doc_data.get("heure_fin") or ""
     horaires = f"{h_deb} — {h_fin}" if h_deb and h_fin else "—"
-    statut_lib = _SITUATIONS.get(doc_data.get("statut") or "NON_SOUMIS", ("Non soumis", "neutre"))[
-        0
-    ]
+    statut_code = doc_data.get("statut") or "NON_SOUMIS"
+    statut_lib, statut_ton = _SITUATIONS.get(statut_code, ("Non soumis", "neutre"))
 
-    droite = [
-        ("N° de rapport", doc_data.get("reference") or "—"),
+    droite: list[tuple[str, str | Paragraph]] = [
+        ("Rédaction", chantier.get("redacteur_nom") or "—"),
+        ("Validation", doc_data.get("validateurs_nom") or "—"),
+        ("Approbation", doc_data.get("approbateurs_nom") or "—"),
         ("Date du rapport", _fmt_date_longue(doc_data.get("date"))),
         ("Horaires", horaires),
-        ("Statut", statut_lib),
-        ("Soumis le", _fmt_horodatage(doc_data.get("soumis_le"))),
+        ("Statut", _pill(statut_lib, statut_ton, st, palette=palette)),
     ]
+    if doc_data.get("soumis_le"):
+        droite.append(("Soumis le", _fmt_horodatage(doc_data.get("soumis_le"))))
 
     gap = 6
     col_w = (_LARGEUR_UTILE - gap) / 2
@@ -850,53 +1038,10 @@ def _grille_identification(doc_data: dict[str, Any], st: dict[str, ParagraphStyl
     return tbl
 
 
-def _tuile_kpi(
-    libelle: str,
-    valeur: str,
-    detail: str,
-    ton: str,
-    largeur: float,
-    st: dict[str, ParagraphStyle],
+def _grille_kpi(
+    doc_data: dict[str, Any], st: dict[str, ParagraphStyle], palette: dict[str, Any]
 ) -> Table:
-    fg, bg, brd = TINT_TONS.get(ton, TINT_TONS["neutre"])
-    val_style = ParagraphStyle(
-        f"kpi_v_{ton}", parent=st["kpi_val"], textColor=fg if ton != "neutre" else C_N900
-    )
-    barre_couleur = fg if ton != "neutre" else C_PRIMAIRE
-    fond = colors.white if ton == "neutre" else bg
-    bordure = C_N200 if ton == "neutre" else brd
-
-    tbl = Table(
-        [
-            [Paragraph(_esc(libelle.upper()), st["kpi_label"])],
-            [Paragraph(_esc(valeur), val_style)],
-            [Paragraph(_esc(detail), st["kpi_detail"])],
-        ],
-        colWidths=[largeur],
-    )
-    tbl.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), fond),
-                ("BOX", (0, 0), (-1, -1), 0.6, bordure),
-                ("LINEABOVE", (0, 0), (-1, 0), 2.2, barre_couleur),
-                ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                ("TOPPADDING", (0, 0), (-1, 0), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
-                ("TOPPADDING", (0, 1), (-1, 1), 1),
-                ("BOTTOMPADDING", (0, 1), (-1, 1), 1),
-                ("TOPPADDING", (0, 2), (-1, 2), 0),
-                ("BOTTOMPADDING", (0, 2), (-1, 2), 5),
-                ("ROUNDEDCORNERS", [4, 4, 4, 4]),
-            ]
-        )
-    )
-    return tbl
-
-
-def _grille_kpi(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> Table:
-    """8 tuiles KPI (2 rangées de 4) reproduisant `teintesChiffresRapport`."""
+    """Cadre synthétique unique (2 rangées de 4) aligné sur `BandeauChiffresDocument`."""
     av = doc_data.get("avancement")
     av_th = doc_data.get("avancement_theorique")
     if av is not None and av_th is not None:
@@ -906,7 +1051,7 @@ def _grille_kpi(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> Tabl
         elif retard > 0:
             ton_av = "avertissement"
         else:
-            ton_av = "positif"
+            ton_av = "primaire"
         det_av = (
             f"Retard {_fmt_nombre(retard)} % · prévu {_fmt_nombre(av_th)} %"
             if retard > 0
@@ -922,7 +1067,7 @@ def _grille_kpi(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> Tabl
     eff_pr = doc_data.get("effectif_prevu")
     if eff_p is not None and eff_pr:
         taux = round((eff_p / eff_pr) * 100)
-        ton_eff = "positif" if taux >= 85 else ("avertissement" if taux >= 65 else "danger")
+        ton_eff = "neutre" if taux >= 85 else "danger"
         val_eff = f"{eff_p}/{eff_pr}"
         det_eff = f"{taux} % de présence"
     elif eff_p is not None:
@@ -951,7 +1096,7 @@ def _grille_kpi(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> Tabl
     nb_partielles = sum(
         1 for liv in livraisons if liv.get("conformite") in ("PARTIELLE", "NON_CONFORME")
     )
-    ton_liv = "avertissement" if nb_partielles > 0 else ("positif" if livraisons else "neutre")
+    ton_liv = "avertissement" if nb_partielles > 0 else "neutre"
     det_liv = (
         f"dont {nb_partielles} partielle(s)"
         if nb_partielles > 0
@@ -962,7 +1107,7 @@ def _grille_kpi(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> Tabl
     nb_inc_sig = sum(1 for inc in incidents if inc.get("gravite") in ("SIGNIFICATIF", "GRAVE"))
     ton_inc = (
         "danger"
-        if any(inc.get("gravite") == "GRAVE" for inc in incidents)
+        if nb_inc_sig > 0
         else ("avertissement" if incidents else "neutre")
     )
     det_inc = (
@@ -972,11 +1117,7 @@ def _grille_kpi(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> Tabl
     )
 
     blocages = doc_data.get("blocages") or []
-    ton_blc = (
-        "danger"
-        if any(b.get("niveau") == "BLOQUANT" for b in blocages)
-        else ("avertissement" if blocages else "neutre")
-    )
+    ton_blc = "danger" if blocages else "neutre"
     det_blc = "signalés ce jour" if blocages else "aucun ce jour"
 
     nb_photos = len(doc_data.get("photos") or [])
@@ -992,33 +1133,56 @@ def _grille_kpi(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> Tabl
         ("Photos", str(nb_photos), "géolocalisées", "neutre"),
     ]
 
-    gap = 5
-    w_tuile = (_LARGEUR_UTILE - 3 * gap) / 4
-    w_cols = [w_tuile, gap, w_tuile, gap, w_tuile, gap, w_tuile]
+    w_col = _LARGEUR_UTILE / 4
+    w_cols = [w_col, w_col, w_col, w_col]
 
-    r1 = []
-    r2 = []
-    for i in range(4):
-        if i > 0:
-            r1.append("")
-            r2.append("")
-        r1.append(_tuile_kpi(*tuiles[i], w_tuile, st))
-        r2.append(_tuile_kpi(*tuiles[i + 4], w_tuile, st))
-
-    grille = Table(
-        [r1, ["", "", "", "", "", "", ""], r2], colWidths=w_cols, rowHeights=[None, 5, None]
-    )
-    grille.setStyle(
-        TableStyle(
-            [
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]
+    styles_val: dict[str, ParagraphStyle] = {
+        ton: ParagraphStyle(
+            f"kpi_v_{ton}",
+            parent=st["kpi_val"],
+            textColor=(
+                palette["700"]
+                if ton == "primaire"
+                else (TINT_TONS[ton][0] if ton in ("danger", "avertissement") else C_N900)
+            ),
         )
-    )
+        for ton in ("neutre", "primaire", "avertissement", "danger")
+    }
+
+    def _cellule(item: tuple[str, str, str, str]) -> list[Any]:
+        libelle, valeur, detail, ton = item
+        style_v = styles_val.get(ton, styles_val["neutre"])
+        return [
+            Paragraph(_esc(libelle.upper()), st["kpi_label"]),
+            Spacer(1, 1),
+            Paragraph(_esc(valeur), style_v),
+            Spacer(1, 1),
+            Paragraph(_esc(detail), st["kpi_detail"]),
+        ]
+
+    lignes = [
+        [_cellule(tuiles[i]) for i in range(4)],
+        [_cellule(tuiles[i + 4]) for i in range(4)],
+    ]
+    style_cmds: list[Any] = [
+        ("BOX", (0, 0), (-1, -1), 0.7, C_N200),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, C_N200),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+    ]
+    for rang, item in enumerate(tuiles):
+        row = rang // 4
+        col = rang % 4
+        ton = item[3]
+        fond = TINT_TONS[ton][1] if ton in ("danger", "avertissement") else colors.white
+        style_cmds.append(("BACKGROUND", (col, row), (col, row), fond))
+
+    grille = Table(lignes, colWidths=w_cols)
+    grille.setStyle(TableStyle(style_cmds))
     return grille
 
 
@@ -1028,6 +1192,7 @@ def _tableau_bordure(
     largeurs: list[float],
     *,
     repeat_rows: int = 1,
+    has_footer: bool = False,
 ) -> Table:
     """Tableau structuré fidèle à `TableauDocument` (en-tête #FAF9F7, bordures #E6E3DC)."""
     data = [entetes, *lignes]
@@ -1044,11 +1209,15 @@ def _tableau_bordure(
         ("TOPPADDING", (0, 1), (-1, -1), 4),
         ("BOTTOMPADDING", (0, 1), (-1, -1), 4),
     ]
-    for r_idx in range(1, len(data)):
+    dernier_corps = len(data) - 1 if has_footer else len(data)
+    for r_idx in range(1, dernier_corps):
         if r_idx % 2 == 0:
             cmds.append(("BACKGROUND", (0, r_idx), (-1, r_idx), C_N50))
-        if r_idx < len(data) - 1:
+        if r_idx < dernier_corps - 1:
             cmds.append(("LINEBELOW", (0, r_idx), (-1, r_idx), 0.35, C_N100))
+    if has_footer and len(data) > 1:
+        cmds.append(("BACKGROUND", (0, -1), (-1, -1), C_N50))
+        cmds.append(("LINEABOVE", (0, -1), (-1, -1), 0.7, C_N200))
     tbl.setStyle(TableStyle(cmds))
     return tbl
 
@@ -1071,46 +1240,79 @@ def _bandeau_vide(texte: str, st: dict[str, ParagraphStyle]) -> Table:
     return tbl
 
 
-def _section_meteo(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> list[Any]:
+def _section_meteo(
+    doc_data: dict[str, Any], st: dict[str, ParagraphStyle], palette: dict[str, Any]
+) -> list[Any]:
     meteo = doc_data.get("meteo") or {}
     matin = _METEOS.get(meteo.get("matin", ""), meteo.get("matin") or "—")
     aprem = _METEOS.get(meteo.get("apres_midi", ""), meteo.get("apres_midi") or "—")
     cond_code = meteo.get("conditions") or ""
     cond_lib, cond_ton = _CONDITIONS.get(cond_code, (cond_code or "—", "neutre"))
 
-    largeur = _LARGEUR_UTILE / 3
+    gap = 6
+    largeur = (_LARGEUR_UTILE - 2 * gap) / 3
+
+    def _carte_meteo(libelle: str, valeur: Paragraph, ton: str = "neutre") -> Table:
+        teinter = ton in ("avertissement", "danger")
+        _fg, bg, brd = _couleurs_ton(ton, palette) if teinter else (C_N900, C_N50, C_N200)
+        carte = Table(
+            [[Paragraph(_esc(libelle), st["kv_label"])], [valeur]],
+            colWidths=[largeur],
+        )
+        carte.setStyle(
+            TableStyle(
+                [
+                    ("BOX", (0, 0), (-1, -1), 0.6, brd),
+                    ("BACKGROUND", (0, 0), (-1, -1), bg),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                    ("TOPPADDING", (0, 0), (0, 0), 5),
+                    ("BOTTOMPADDING", (0, 0), (0, 0), 1),
+                    ("TOPPADDING", (0, 1), (0, 1), 1),
+                    ("BOTTOMPADDING", (0, 1), (0, 1), 5),
+                    ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+                ]
+            )
+        )
+        return carte
+
+    cond_val = (
+        _pill(cond_lib, cond_ton, st, palette=palette)
+        if cond_code
+        else Paragraph("—", st["td_bold"])
+    )
     tbl = Table(
         [
             [
-                Paragraph(_esc("Matin"), st["kv_label"]),
-                Paragraph(_esc("Après-midi"), st["kv_label"]),
-                Paragraph(_esc("Conditions de travail"), st["kv_label"]),
-            ],
-            [
-                Paragraph(_esc(matin), st["kv_val"]),
-                Paragraph(_esc(aprem), st["kv_val"]),
-                _pill(cond_lib, cond_ton, st, largeur=78),
-            ],
+                _carte_meteo("Matin", Paragraph(_esc(matin), st["td_bold"])),
+                "",
+                _carte_meteo("Après-midi", Paragraph(_esc(aprem), st["td_bold"])),
+                "",
+                _carte_meteo("Conditions de travail", cond_val, ton=cond_ton),
+            ]
         ],
-        colWidths=[largeur, largeur, largeur],
+        colWidths=[largeur, gap, largeur, gap, largeur],
     )
     tbl.setStyle(
         TableStyle(
             [
-                ("BOX", (0, 0), (-1, -1), 0.6, C_N200),
-                ("INNERGRID", (0, 0), (-1, -1), 0.4, C_N100),
-                ("BACKGROUND", (0, 0), (-1, 0), C_N50),
-                ("BACKGROUND", (0, 1), (-1, 1), colors.white),
-                ("LEFTPADDING", (0, 0), (-1, -1), 7),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ]
         )
     )
     return [tbl]
+
+
+def _appreciation_presence(taux: int) -> str:
+    if taux >= 95:
+        return "Bonne"
+    if taux >= 85:
+        return "Acceptable"
+    return "Insuffisante"
 
 
 def _section_equipes(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> list[Any]:
@@ -1122,50 +1324,80 @@ def _section_equipes(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
         entetes = [
             Paragraph("Équipe", st["th"]),
             Paragraph("Entreprise", st["th"]),
-            Paragraph("Présents", st["th"]),
+            Paragraph("Présents", st["th_num"]),
+            Paragraph("Absents", st["th"]),
             Paragraph("Retards", st["th"]),
             Paragraph("Heures / pers.", st["th_num"]),
             Paragraph("Qualité", st["th"]),
-            Paragraph("Observations", st["th"]),
+            Paragraph("Motif / observations", st["th"]),
         ]
         largeurs = [
-            _LARGEUR_UTILE * 0.16,
             _LARGEUR_UTILE * 0.14,
-            _LARGEUR_UTILE * 0.22,
-            _LARGEUR_UTILE * 0.13,
+            _LARGEUR_UTILE * 0.12,
+            _LARGEUR_UTILE * 0.19,
+            _LARGEUR_UTILE * 0.12,
             _LARGEUR_UTILE * 0.10,
-            _LARGEUR_UTILE * 0.11,
-            _LARGEUR_UTILE * 0.14,
+            _LARGEUR_UTILE * 0.09,
+            _LARGEUR_UTILE * 0.09,
+            _LARGEUR_UTILE * 0.15,
         ]
-        lignes = []
+        lignes: list[list[Any]] = []
+        tot_prevus = 0
+        tot_presents = 0
+        tot_absents = 0
+        tot_heures = 0.0
+
         for eq in equipes:
             presents = [p for p in (eq.get("presents") or []) if p]
+            absents = [a for a in (eq.get("absents") or []) if a]
             retards = [r for r in (eq.get("retards") or []) if r]
+            membres = (
+                eq.get("membres")
+                if eq.get("membres") is not None
+                else len(presents) + len(absents)
+            )
+            tot_prevus += int(membres)
+            tot_presents += len(presents)
+            tot_absents += len(absents)
+            if eq.get("heures") is not None:
+                tot_heures += len(presents) * float(eq["heures"])
+
             qual = eq.get("qualite") or ""
             qual_lib, qual_ton = _QUALITES_EQUIPE.get(qual, ("—", "neutre"))
-            qual_cell = (
-                _pill(qual_lib, qual_ton, st, largeur=52)
-                if qual
-                else Paragraph("—", st["td_muted"])
-            )
+            qual_cell = _pill(qual_lib, qual_ton, st) if qual else Paragraph("—", st["td_muted"])
+
+            pres_cell: list[Any] = [
+                Paragraph(f"{len(presents)}/{membres}", st["td_num_bold"]),
+            ]
+            if presents:
+                pres_cell.append(
+                    Paragraph(
+                        _esc(", ".join(presents)),
+                        ParagraphStyle("pres_det", parent=st["td_muted"], alignment=2),
+                    )
+                )
+
             lignes.append(
                 [
                     Paragraph(_esc(eq.get("nom") or "—"), st["td_bold"]),
                     Paragraph(_esc(eq.get("entreprise") or "—"), st["td_muted"]),
+                    pres_cell,
                     Paragraph(
-                        _esc(
-                            f"{len(presents)}/{eq.get('membres', len(presents))}"
-                            f" : {', '.join(presents)}"
-                            if presents
-                            else "Aucun"
-                        ),
-                        st["td"],
-                    ),
-                    Paragraph(_esc(", ".join(retards) if retards else "—"), st["td_muted"]),
+                        _esc(", ".join(absents)),
+                        st["td_err"],
+                    )
+                    if absents
+                    else Paragraph("—", st["td_muted"]),
+                    Paragraph(
+                        _esc(", ".join(retards)),
+                        st["td_warn"],
+                    )
+                    if retards
+                    else Paragraph("—", st["td_muted"]),
                     Paragraph(
                         _esc(
                             f"{_fmt_nombre(eq.get('heures'), decimales=1)} h"
-                            if eq.get("heures")
+                            if eq.get("heures") is not None
                             else "—"
                         ),
                         st["td_num"],
@@ -1174,7 +1406,21 @@ def _section_equipes(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
                     Paragraph(_esc(eq.get("observation") or "—"), st["td_muted"]),
                 ]
             )
-        story.append(_tableau_bordure(entetes, lignes, largeurs))
+
+        taux = round((tot_presents / tot_prevus) * 100) if tot_prevus > 0 else 0
+        lignes.append(
+            [
+                Paragraph("Total", st["td_bold"]),
+                Paragraph("", st["td"]),
+                Paragraph(f"{tot_presents}/{tot_prevus}", st["td_num_bold"]),
+                Paragraph(str(tot_absents), st["td_bold"]),
+                Paragraph("", st["td"]),
+                Paragraph(f"{_fmt_nombre(tot_heures, decimales=1)} h", st["td_num_bold"]),
+                Paragraph(f"{taux} %", st["td_bold"]),
+                Paragraph(_esc(_appreciation_presence(taux)), st["td_bold"]),
+            ]
+        )
+        story.append(_tableau_bordure(entetes, lignes, largeurs, has_footer=True))
         return story
 
     if effectifs:
@@ -1182,18 +1428,43 @@ def _section_equipes(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
             Paragraph("Catégorie", st["th"]),
             Paragraph("Prévus", st["th_num"]),
             Paragraph("Présents", st["th_num"]),
+            Paragraph("Absents", st["th_num"]),
+            Paragraph("Présence", st["th_num"]),
             Paragraph("Heures", st["th_num"]),
-            Paragraph("Observations", st["th"]),
+            Paragraph("Motif d'absence / observations", st["th"]),
         ]
         largeurs = [
-            _LARGEUR_UTILE * 0.28,
-            _LARGEUR_UTILE * 0.12,
-            _LARGEUR_UTILE * 0.12,
-            _LARGEUR_UTILE * 0.12,
-            _LARGEUR_UTILE * 0.36,
+            _LARGEUR_UTILE * 0.24,
+            _LARGEUR_UTILE * 0.09,
+            _LARGEUR_UTILE * 0.09,
+            _LARGEUR_UTILE * 0.09,
+            _LARGEUR_UTILE * 0.10,
+            _LARGEUR_UTILE * 0.10,
+            _LARGEUR_UTILE * 0.29,
         ]
         lignes = []
+        tot_prevus = 0
+        tot_presents = 0
+        tot_heures = 0.0
         for eff in effectifs:
+            pr = int(eff.get("prevus") or 0)
+            ps = int(eff.get("presents") or 0)
+            ab = pr - ps
+            taux_l = round((ps / pr) * 100) if pr > 0 else 0
+            tot_prevus += pr
+            tot_presents += ps
+            if eff.get("heures") is not None:
+                tot_heures += float(eff["heures"])
+
+            st_abs = (
+                ParagraphStyle(
+                    "eff_abs_err",
+                    parent=st["td_num_bold"],
+                    textColor=TINT_TONS["danger"][0],
+                )
+                if ab > 0
+                else st["td_num"]
+            )
             lignes.append(
                 [
                     Paragraph(_esc(eff.get("categorie") or "—"), st["td_bold"]),
@@ -1205,6 +1476,8 @@ def _section_equipes(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
                         _esc(str(eff.get("presents") if eff.get("presents") is not None else "—")),
                         st["td_num"],
                     ),
+                    Paragraph(_esc(str(ab)), st_abs),
+                    Paragraph(_esc(f"{taux_l} %"), st["td_num_bold"]),
                     Paragraph(
                         _esc(
                             f"{_fmt_nombre(eff.get('heures'), decimales=1)} h"
@@ -1216,13 +1489,29 @@ def _section_equipes(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
                     Paragraph(_esc(eff.get("observation") or "—"), st["td_muted"]),
                 ]
             )
-        story.append(_tableau_bordure(entetes, lignes, largeurs))
+        tot_ab = tot_prevus - tot_presents
+        taux = round((tot_presents / tot_prevus) * 100) if tot_prevus > 0 else 0
+        lignes.append(
+            [
+                Paragraph("Total", st["td_bold"]),
+                Paragraph(str(tot_prevus), st["td_num_bold"]),
+                Paragraph(str(tot_presents), st["td_num_bold"]),
+                Paragraph(str(tot_ab), st["td_num_bold"]),
+                Paragraph(f"{taux} %", st["td_num_bold"]),
+                Paragraph(f"{_fmt_nombre(tot_heures, decimales=1)} h", st["td_num_bold"]),
+                Paragraph(_esc(_appreciation_presence(taux)), st["td_bold"]),
+            ]
+        )
+        story.append(_tableau_bordure(entetes, lignes, largeurs, has_footer=True))
         return story
 
     return [_bandeau_vide("Aucun pointage d'équipe renseigné.", st)]
 
 
-def _section_travaux(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> list[Any]:
+def _section_travaux(
+    doc_data: dict[str, Any], st: dict[str, ParagraphStyle], palette: dict[str, Any]
+) -> list[Any]:
+    _ = palette
     travaux = doc_data.get("travaux") or []
     if not travaux:
         return [_bandeau_vide("Aucune tâche du jour n'a été travaillée ce jour.", st)]
@@ -1236,26 +1525,28 @@ def _section_travaux(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
         av_lot = _fmt_nombre(item.get("avancement"))
         av_th = _fmt_nombre(item.get("avancement_theorique"))
 
+        titre_lot = f"Tâche du jour {code} — {nom_lot}" if code else nom_lot
+        if mode:
+            titre_lot = f"{titre_lot} ({mode})"
+
         entete_lot = Table(
             [
                 [
-                    Paragraph(_esc(f"{code} — {nom_lot}" if code else nom_lot), st["lot_bandeau"]),
+                    Paragraph(_esc(titre_lot), st["lot_bandeau"]),
                     Paragraph(
-                        _esc(f"{mode} · avancement {av_lot} % · prévu {av_th} %"),
+                        _esc(f"avancement {av_lot} % · prévu {av_th} %"),
                         st["lot_detail"],
                     ),
                 ]
             ],
-            colWidths=[_LARGEUR_UTILE * 0.56, _LARGEUR_UTILE * 0.44],
+            colWidths=[_LARGEUR_UTILE * 0.62, _LARGEUR_UTILE * 0.38],
         )
         entete_lot.setStyle(
             TableStyle(
                 [
-                    ("BACKGROUND", (0, 0), (-1, -1), C_PRIMAIRE_50),
-                    ("BOX", (0, 0), (-1, -1), 0.6, C_PRIMAIRE_200),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 7),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
                     ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ]
@@ -1269,8 +1560,8 @@ def _section_travaux(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
                 Paragraph("Activité", st["th"]),
                 Paragraph("Unité", st["th"]),
                 Paragraph("Qté prévue", st["th_num"]),
-                Paragraph("Veille", st["th_num"]),
-                Paragraph("Jour", st["th_num"]),
+                Paragraph("Acquis veille", st["th_num"]),
+                Paragraph("Réalisé ce jour", st["th_num"]),
                 Paragraph("Cumul", st["th_num"]),
                 Paragraph("Avancement", st["th_num"]),
                 Paragraph("Observations", st["th"]),
@@ -1292,8 +1583,8 @@ def _section_travaux(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
                     unite_txt = "Jalon"
                     prev_txt = "—"
                     veille_txt = "—"
-                    jour_txt = "Atteint" if act.get("jalon_atteint") else "En cours"
-                    cumul_txt = "100 %" if act.get("jalon_atteint") else "0 %"
+                    jour_txt = "Atteint (100 %)" if act.get("jalon_atteint") else "En cours"
+                    cumul_txt = "—"
                     av_act_txt = "100 %" if act.get("jalon_atteint") else "0 %"
                 elif mode_m == "POURCENTAGE":
                     unite_txt = "%"
@@ -1306,7 +1597,7 @@ def _section_travaux(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
                     )
                     veille_txt = f"{_fmt_nombre(pv)} %"
                     jour_txt = f"+{_fmt_nombre(max(float(pj) - float(pv), 0))} %"
-                    cumul_txt = f"{_fmt_nombre(pj)} %"
+                    cumul_txt = "—"
                     av_act_txt = f"{_fmt_nombre(pj)} %"
                 else:
                     unite_txt = act.get("unite") or "—"
@@ -1365,29 +1656,64 @@ def _section_materiaux(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) 
     entetes = [
         Paragraph("Matériau", st["th"]),
         Paragraph("Unité", st["th"]),
+        Paragraph("Stock début", st["th_num"]),
         Paragraph("Livré", st["th_num"]),
         Paragraph("Utilisé", st["th_num"]),
-        Paragraph("Solde du jour", st["th_num"]),
+        Paragraph("Stock fin", st["th_num"]),
+        Paragraph("Seuil d'alerte", st["th_num"]),
+        Paragraph("Statut", st["th"]),
     ]
     largeurs = [
-        _LARGEUR_UTILE * 0.42,
+        _LARGEUR_UTILE * 0.25,
+        _LARGEUR_UTILE * 0.08,
+        _LARGEUR_UTILE * 0.11,
+        _LARGEUR_UTILE * 0.10,
+        _LARGEUR_UTILE * 0.10,
+        _LARGEUR_UTILE * 0.11,
         _LARGEUR_UTILE * 0.13,
-        _LARGEUR_UTILE * 0.15,
-        _LARGEUR_UTILE * 0.15,
-        _LARGEUR_UTILE * 0.15,
+        _LARGEUR_UTILE * 0.12,
     ]
     lignes = []
     for m in mats:
+        stock_debut = m.get("stock_debut")
         livre = float(m.get("livre") or 0)
         utilise = float(m.get("utilise") or 0)
-        solde = livre - utilise
+        fin = (
+            round(float(stock_debut) + livre - utilise, 3) if stock_debut is not None else None
+        )
+        seuil = m.get("seuil_alerte")
+        alerte = fin is not None and seuil is not None and fin <= float(seuil)
+
+        style_fin = (
+            ParagraphStyle("fin_err", parent=st["td_num_bold"], textColor=TINT_TONS["danger"][0])
+            if alerte
+            else st["td_num_bold"]
+        )
+        if fin is None:
+            statut_cell = _pill("Hors stock", "neutre", st)
+        else:
+            statut_cell = _pill(
+                "Alerte" if alerte else "OK",
+                "danger" if alerte else "positif",
+                st,
+            )
+
         lignes.append(
             [
                 Paragraph(_esc(m.get("designation") or "—"), st["td_bold"]),
                 Paragraph(_esc(m.get("unite") or "—"), st["td_muted"]),
-                Paragraph(_esc(_fmt_nombre(livre)), st["td_num"]),
+                Paragraph(
+                    _esc(_fmt_nombre(stock_debut) if stock_debut is not None else "—"),
+                    st["td_num"],
+                ),
+                Paragraph(_esc(_fmt_nombre(livre) if livre else "—"), st["td_num"]),
                 Paragraph(_esc(_fmt_nombre(utilise)), st["td_num"]),
-                Paragraph(_esc(_fmt_nombre(solde)), st["td_num_bold"]),
+                Paragraph(_esc(_fmt_nombre(fin) if fin is not None else "—"), style_fin),
+                Paragraph(
+                    _esc(_fmt_nombre(seuil) if seuil is not None else "—"),
+                    st["td_num"],
+                ),
+                statut_cell,
             ]
         )
     return [_tableau_bordure(entetes, lignes, largeurs)]
@@ -1401,16 +1727,16 @@ def _section_livraisons(doc_data: dict[str, Any], st: dict[str, ParagraphStyle])
         Paragraph("Fournisseur", st["th"]),
         Paragraph("Désignation", st["th"]),
         Paragraph("Quantité", st["th_num"]),
-        Paragraph("N° bon", st["th"]),
+        Paragraph("N° bon de livraison", st["th"]),
         Paragraph("Heure", st["th"]),
         Paragraph("Conformité", st["th"]),
         Paragraph("Observations", st["th"]),
     ]
     largeurs = [
         _LARGEUR_UTILE * 0.16,
-        _LARGEUR_UTILE * 0.22,
+        _LARGEUR_UTILE * 0.21,
         _LARGEUR_UTILE * 0.11,
-        _LARGEUR_UTILE * 0.12,
+        _LARGEUR_UTILE * 0.13,
         _LARGEUR_UTILE * 0.08,
         _LARGEUR_UTILE * 0.13,
         _LARGEUR_UTILE * 0.18,
@@ -1422,17 +1748,13 @@ def _section_livraisons(doc_data: dict[str, Any], st: dict[str, ParagraphStyle])
         q_txt = f"{_fmt_nombre(q)} {u}".strip() if q is not None else "—"
         conf_code = liv.get("conformite") or ""
         conf_lib, conf_ton = _CONFORMITES.get(conf_code, ("—", "neutre"))
-        conf_cell = (
-            _pill(conf_lib, conf_ton, st, largeur=60)
-            if conf_code
-            else Paragraph("—", st["td_muted"])
-        )
+        conf_cell = _pill(conf_lib, conf_ton, st) if conf_code else Paragraph("—", st["td_muted"])
         lignes.append(
             [
                 Paragraph(_esc(liv.get("fournisseur") or "—"), st["td_bold"]),
                 Paragraph(_esc(liv.get("designation") or "—"), st["td"]),
                 Paragraph(_esc(q_txt), st["td_num"]),
-                Paragraph(_esc(liv.get("bon_livraison") or "—"), st["td_muted"]),
+                Paragraph(_esc(liv.get("bon_livraison") or "—"), st["td_mono"]),
                 Paragraph(_esc(liv.get("heure") or "—"), st["td_muted"]),
                 conf_cell,
                 Paragraph(_esc(liv.get("observation") or "—"), st["td_muted"]),
@@ -1464,7 +1786,7 @@ def _section_besoins(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
         q_txt = f"{_fmt_nombre(q)} {u}".strip() if q is not None else "—"
         lignes.append(
             [
-                _pill(nat_lib, nat_ton, st, largeur=86),
+                _pill(nat_lib, nat_ton, st),
                 Paragraph(_esc(b.get("designation") or "—"), st["td_bold"]),
                 Paragraph(_esc(q_txt), st["td_num"]),
                 Paragraph(_esc(b.get("observation") or "—"), st["td_muted"]),
@@ -1479,45 +1801,43 @@ def _section_equipements(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]
         return [_bandeau_vide("Aucun équipement en service ce jour.", st)]
     entetes = [
         Paragraph("Équipement", st["th"]),
+        Paragraph("Réf.", st["th"]),
         Paragraph("Propriété", st["th"]),
-        Paragraph("Utilisation", st["th"]),
+        Paragraph("Utilisation", st["th_num"]),
         Paragraph("Opérateur", st["th"]),
         Paragraph("État", st["th"]),
         Paragraph("Observations", st["th"]),
     ]
     largeurs = [
-        _LARGEUR_UTILE * 0.23,
+        _LARGEUR_UTILE * 0.22,
+        _LARGEUR_UTILE * 0.10,
+        _LARGEUR_UTILE * 0.11,
         _LARGEUR_UTILE * 0.12,
-        _LARGEUR_UTILE * 0.18,
-        _LARGEUR_UTILE * 0.15,
-        _LARGEUR_UTILE * 0.13,
-        _LARGEUR_UTILE * 0.19,
+        _LARGEUR_UTILE * 0.14,
+        _LARGEUR_UTILE * 0.11,
+        _LARGEUR_UTILE * 0.20,
     ]
     lignes = []
     for eq in equips:
-        des = eq.get("designation") or "—"
-        if eq.get("reference"):
-            des = f"{des} ({eq['reference']})"
-        prop = _PROPRIETES.get(eq.get("propriete") or "", "—")
-        util_parts = []
-        if eq.get("heures_utilisation") is not None:
-            util_parts.append(f"{_fmt_nombre(eq['heures_utilisation'], decimales=1)} h")
+        des_parts: list[Any] = [Paragraph(_esc(eq.get("designation") or "—"), st["td_bold"])]
         if eq.get("usage"):
-            util_parts.append(eq["usage"])
-        if eq.get("duree_arret"):
-            util_parts.append(f"Arrêt {_fmt_nombre(eq['duree_arret'], decimales=1)} h")
+            des_parts.append(Paragraph(_esc(eq["usage"]), st["td_muted"]))
+        prop = _PROPRIETES.get(eq.get("propriete") or "", "—")
+        if eq.get("heures_utilisation") is not None:
+            util_txt = f"{_fmt_nombre(eq['heures_utilisation'], decimales=1)} h"
+        elif eq.get("duree_arret") is not None:
+            util_txt = f"Arrêt {_fmt_nombre(eq['duree_arret'], decimales=1)} h"
+        else:
+            util_txt = "—"
         etat_code = eq.get("etat") or ""
         etat_lib, etat_ton = _ETATS_EQUIPEMENT.get(etat_code, ("—", "neutre"))
-        etat_cell = (
-            _pill(etat_lib, etat_ton, st, largeur=58)
-            if etat_code
-            else Paragraph("—", st["td_muted"])
-        )
+        etat_cell = _pill(etat_lib, etat_ton, st) if etat_code else Paragraph("—", st["td_muted"])
         lignes.append(
             [
-                Paragraph(_esc(des), st["td_bold"]),
+                des_parts,
+                Paragraph(_esc(eq.get("reference") or "—"), st["td_mono"]),
                 Paragraph(_esc(prop), st["td_muted"]),
-                Paragraph(_esc(" · ".join(util_parts) or "—"), st["td"]),
+                Paragraph(_esc(util_txt), st["td_num"]),
                 Paragraph(_esc(eq.get("operateur") or "—"), st["td"]),
                 etat_cell,
                 Paragraph(_esc(eq.get("observation") or "—"), st["td_muted"]),
@@ -1734,27 +2054,29 @@ def _section_previsions(doc_data: dict[str, Any], st: dict[str, ParagraphStyle])
     return [_tableau_bordure(entetes, lignes, largeurs)]
 
 
-def _section_note(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> list[Any]:
+def _section_note(
+    doc_data: dict[str, Any], st: dict[str, ParagraphStyle], palette: dict[str, Any]
+) -> list[Any]:
     note = (doc_data.get("note_redacteur") or "").strip()
     auteur = doc_data["chantier"].get("redacteur_nom") or "—"
     quand = _fmt_horodatage(doc_data.get("soumis_le") or doc_data.get("enregistre_le"))
     tbl = Table(
         [
-            [Paragraph(_esc(note or "Aucune note."), st["note_quote"])],
             [Paragraph(_esc(f"{auteur} · {quand}"), st["note_auteur"])],
+            [Paragraph(_esc(note or "Aucune note."), st["note_quote"])],
         ],
         colWidths=[_LARGEUR_UTILE],
     )
     tbl.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, -1), C_PRIMAIRE_50),
-                ("LINEBEFORE", (0, 0), (0, -1), 2.5, C_PRIMAIRE),
-                ("BOX", (0, 0), (-1, -1), 0.5, C_PRIMAIRE_200),
+                ("BACKGROUND", (0, 0), (-1, -1), palette["50"]),
+                ("LINEBEFORE", (0, 0), (0, -1), 2.5, palette["500"]),
+                ("BOX", (0, 0), (-1, -1), 0.5, palette["200"]),
                 ("LEFTPADDING", (0, 0), (-1, -1), 9),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 8),
                 ("TOPPADDING", (0, 0), (-1, 0), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
                 ("TOPPADDING", (0, 1), (-1, 1), 0),
                 ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
             ]
@@ -1763,7 +2085,9 @@ def _section_note(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> li
     return [tbl]
 
 
-def _section_circuit(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> list[Any]:
+def _section_circuit(
+    doc_data: dict[str, Any], st: dict[str, ParagraphStyle], palette: dict[str, Any]
+) -> list[Any]:
     circuit = doc_data.get("circuit") or []
     if not circuit:
         return []
@@ -1771,51 +2095,88 @@ def _section_circuit(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
     card_w = (_LARGEUR_UTILE - 2 * gap) / 3
     cartes: list[Table] = []
 
+    st_role = ParagraphStyle("sig_r_up", parent=st["kv_label"], textColor=C_N500)
+    st_foot = ParagraphStyle("sig_foot", parent=st["photo_meta"], textColor=C_N400)
+    st_rejet = ParagraphStyle("sig_rejet", parent=st["sig_meta"], textColor=TINT_TONS["danger"][0])
+    st_retire = ParagraphStyle("sig_retire", parent=st["sig_meta"], textColor=C_N400)
+
+    etats_sig_court = {
+        "SIGNE": "Signé",
+        "EN_ATTENTE": "En attente",
+        "A_VENIR": "À venir",
+        "REJETE": "Rejeté",
+        "RETIRE": "Permission retirée",
+    }
+
     for etape in circuit[:3]:
         role = _ROLES_CIRCUIT.get(etape.get("role") or "", etape.get("role") or "")
         etat_code = etape.get("etat") or "A_VENIR"
         etat_lib, etat_ton = _ETATS_CIRCUIT.get(etat_code, (etat_code, "neutre"))
         signataire = etape.get("signataire_nom") or "—"
         if etape.get("signe_le"):
-            date_txt = f"Signé le : {_fmt_horodatage(etape['signe_le'])}"
-        elif etat_code == "EN_ATTENTE" and etape.get("echeance"):
-            date_txt = f"Échéance : {_fmt_horodatage(etape['echeance'])}"
+            date_txt = f"Signé le {_fmt_horodatage(etape['signe_le'])}"
+        elif etape.get("echeance"):
+            date_txt = f"Délai : {_fmt_horodatage(etape['echeance'])}"
         else:
-            date_txt = "Signature attendue"
+            date_txt = "En attente de l'étape précédente"
 
         lignes: list[list[Any]] = [
-            [
-                Paragraph(_esc(role), st["sig_role"]),
-                _pill(etat_lib, etat_ton, st, largeur=54),
-            ],
-            [Paragraph(_esc(signataire), st["sig_nom"]), ""],
-            [Paragraph(_esc(date_txt), st["sig_meta"]), ""],
+            [Paragraph(_esc(role.upper()), st_role)],
+            [_pill(etat_lib, etat_ton, st, palette=palette)],
+            [Paragraph(_esc(signataire), st["sig_nom"])],
+            [Paragraph(_esc(date_txt), st["sig_meta"])],
         ]
         if etape.get("commentaire"):
-            lignes.append([Paragraph(_esc(f"« {etape['commentaire']} »"), st["sig_meta"]), ""])
+            lignes.append([Paragraph(_esc(etape["commentaire"]), st_rejet)])
 
-        _, bg_ton, brd_ton = TINT_TONS.get(etat_ton, TINT_TONS["neutre"])
-        fond_carte = C_N50 if etat_code == "A_VENIR" else colors.white
-        bord_carte = C_N200 if etat_code == "A_VENIR" else brd_ton
+        signataires = etape.get("signataires") or []
+        if len(signataires) > 1:
+            parts = []
+            for s in signataires:
+                etat_s = s.get("etat") or "A_VENIR"
+                mention_s = (
+                    f"Signé le {_fmt_horodatage(s['signe_le'])}"
+                    if s.get("signe_le")
+                    else etats_sig_court.get(etat_s, etat_s)
+                )
+                style_s = st_retire if etat_s == "RETIRE" else st["sig_meta"]
+                parts.append(Paragraph(_esc(f"{s.get('nom') or '—'} — {mention_s}"), style_s))
+            lignes.append([parts])
 
-        carte = Table(lignes, colWidths=[card_w - 64, 64])
+        if etape.get("sans_signataire"):
+            lignes.append(
+                [
+                    Paragraph(
+                        _esc(
+                            "Étape sautée : personne ne détient cette permission "
+                            "sur le périmètre couvert."
+                        ),
+                        st["photo_meta"],
+                    )
+                ]
+            )
+
+        idx_foot = len(lignes)
+        pied_txt = (
+            "Signature numérique horodatée" if etape.get("signe_le") else "Signature attendue"
+        )
+        lignes.append([Paragraph(_esc(pied_txt), st_foot)])
+
+        carte = Table(lignes, colWidths=[card_w])
         cmds: list[Any] = [
-            ("SPAN", (0, 1), (1, 1)),
-            ("SPAN", (0, 2), (1, 2)),
-            ("BOX", (0, 0), (-1, -1), 0.7, bord_carte),
-            ("BACKGROUND", (0, 0), (-1, -1), fond_carte),
-            ("BACKGROUND", (0, 0), (-1, 0), bg_ton if etat_code != "A_VENIR" else C_N100),
-            ("LINEBELOW", (0, 0), (-1, 0), 0.5, bord_carte),
-            ("LEFTPADDING", (0, 0), (-1, -1), 6),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+            ("BOX", (0, 0), (-1, -1), 0.6, C_N200),
+            ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+            ("LINEABOVE", (0, idx_foot), (-1, idx_foot), 0.4, C_N200),
+            ("LEFTPADDING", (0, 0), (-1, -1), 7),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("TOPPADDING", (0, 0), (0, 0), 6),
+            ("TOPPADDING", (0, idx_foot), (0, idx_foot), 5),
+            ("BOTTOMPADDING", (0, idx_foot), (0, idx_foot), 6),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("ROUNDEDCORNERS", [4, 4, 4, 4]),
         ]
-        if etape.get("commentaire"):
-            cmds.append(("SPAN", (0, 3), (1, 3)))
         carte.setStyle(TableStyle(cmds))
         cartes.append(carte)
 
@@ -1919,6 +2280,8 @@ def _projection_repli_rapport(rapport) -> dict[str, Any]:
                 "signe_le": rapport.soumis_le.isoformat() if rapport.soumis_le else None,
                 "echeance": None,
                 "commentaire": None,
+                "signataires": [],
+                "sans_signataire": False,
             },
             {
                 "role": "VALIDATION",
@@ -1927,6 +2290,8 @@ def _projection_repli_rapport(rapport) -> dict[str, Any]:
                 "signe_le": rapport.valide_le.isoformat() if rapport.valide_le else None,
                 "echeance": None,
                 "commentaire": None,
+                "signataires": [],
+                "sans_signataire": False,
             },
             {
                 "role": "APPROBATION",
@@ -1937,6 +2302,8 @@ def _projection_repli_rapport(rapport) -> dict[str, Any]:
                 else None,
                 "echeance": None,
                 "commentaire": rapport.commentaire_validation or None,
+                "signataires": [],
+                "sans_signataire": False,
             },
         ],
         "localisation": ", ".join(
@@ -1975,7 +2342,24 @@ def _projection_repli_rapport(rapport) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _fabrique_canvas(pied_lignes: list[str], reference_doc: str):
+def _preparer_lignes_pied(pied_lignes: list[str]) -> list[str]:
+    """Formate exclusivement les mentions de pied configurées par l'entreprise."""
+    texte = " · ".join(_propre(ligne) for ligne in pied_lignes if ligne)
+    if not texte:
+        return []
+
+    droite_ref = _propre("Page 999/999")
+    largeur_droite = pdfmetrics.stringWidth(droite_ref, "Helvetica", 7)
+    largeur_gauche = max(_LARGEUR_UTILE - largeur_droite - 10, 60 * mm)
+    lignes = simpleSplit(texte, "Helvetica", 7, largeur_gauche)
+    if len(lignes) > 3:
+        lignes = lignes[:3]
+        if len(lignes[2]) > 3:
+            lignes[2] = lignes[2][:-3].rstrip() + "..."
+    return lignes
+
+
+def _fabrique_canvas(lignes_pied_wrap: list[str], marge_bas: float):
     class _CanvasJournal(canvas.Canvas):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -1995,24 +2379,18 @@ def _fabrique_canvas(pied_lignes: list[str], reference_doc: str):
 
         def _dessiner_pied(self, page: int, total: int):
             self.saveState()
-            y_ligne = _MARGE_BAS - 4 * mm
+            y_filet = marge_bas - 1.5 * mm
             self.setStrokeColor(C_N200)
             self.setLineWidth(0.5)
-            self.line(_MARGE_H, y_ligne + 3 * mm, A4[0] - _MARGE_H, y_ligne + 3 * mm)
+            self.line(_MARGE_H, y_filet, A4[0] - _MARGE_H, y_filet)
 
             self.setFont("Helvetica", 7)
             self.setFillColor(C_N500)
-            gauche = " · ".join(_propre(ligne) for ligne in pied_lignes[:2] if ligne)
-            if not gauche:
-                gauche = _propre(f"Document généré le {_fmt_horodatage(timezone.now())}")
-            self.drawString(_MARGE_H, y_ligne - 1 * mm, gauche[:95])
+            y_depart = y_filet - 4 * mm
+            for idx, ligne in enumerate(lignes_pied_wrap):
+                self.drawString(_MARGE_H, y_depart - idx * 9, ligne)
 
-            droite = _propre(
-                f"{reference_doc} · Page {page}/{total}"
-                if reference_doc
-                else f"Page {page}/{total}"
-            )
-            self.drawRightString(A4[0] - _MARGE_H, y_ligne - 1 * mm, droite)
+            self.drawRightString(A4[0] - _MARGE_H, y_depart, _propre(f"Page {page}/{total}"))
             self.restoreState()
 
     return _CanvasJournal
@@ -2030,13 +2408,18 @@ def generer_pdf_journal_chantier(rapport, journal=None) -> bytes:
     doc_data = (
         sel_journal.document(journal) if journal is not None else _projection_repli_rapport(rapport)
     )
-    entreprise = getattr(rapport, "entreprise", None) or getattr(
-        getattr(rapport, "projet", None), "entreprise", None
+    entreprise = (
+        getattr(rapport, "entreprise", None)
+        or getattr(getattr(rapport, "projet", None), "entreprise", None)
+        or entreprise_courante()
     )
+    palette = _palette_primaire(getattr(entreprise, "couleur_primaire", None))
     resolu = svc_docs.resoudre_documents(ParametresDocuments.courant(), entreprise)
     pied_lignes = resolu.get("pied", {}).get("lignes") or []
+    lignes_pied_wrap = _preparer_lignes_pied(pied_lignes)
+    marge_bas = _MARGE_BAS + max(0, len(lignes_pied_wrap) - 1) * 9
 
-    st = _styles()
+    st = _styles(palette)
     buf = BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -2044,12 +2427,12 @@ def generer_pdf_journal_chantier(rapport, journal=None) -> bytes:
         leftMargin=_MARGE_H,
         rightMargin=_MARGE_H,
         topMargin=_MARGE_HAUT,
-        bottomMargin=_MARGE_BAS,
+        bottomMargin=marge_bas,
         title=_propre(f"{doc_data['chantier']['projet_nom']} — {doc_data['date']}"),
     )
 
     story: list[Any] = [
-        _entete_document(doc_data, entreprise, st),
+        _entete_document(doc_data, entreprise, st, palette),
         Spacer(1, 6),
     ]
     if doc_data.get("arret"):
@@ -2062,7 +2445,9 @@ def generer_pdf_journal_chantier(rapport, journal=None) -> bytes:
         nonlocal numero
         if not contenu:
             return
-        story.append(KeepTogether([_section_header(numero, titre, st), Spacer(1, 4), contenu[0]]))
+        story.append(
+            KeepTogether([_section_header(numero, titre, st, palette), Spacer(1, 4), contenu[0]])
+        )
         story.extend(contenu[1:])
         story.append(Spacer(1, 6))
         numero += 1
@@ -2070,17 +2455,26 @@ def generer_pdf_journal_chantier(rapport, journal=None) -> bytes:
     # 1. Identification et chiffres du jour
     ajouter_section(
         "Identification et chiffres du jour",
-        [_grille_identification(doc_data, st), Spacer(1, 5), _grille_kpi(doc_data, st)],
+        [
+            _grille_identification(doc_data, st, palette),
+            Spacer(1, 5),
+            _grille_kpi(doc_data, st, palette),
+        ],
     )
     # 2. Météo
-    ajouter_section("Conditions météorologiques et de travail", _section_meteo(doc_data, st))
+    ajouter_section(
+        "Conditions météorologiques et de travail", _section_meteo(doc_data, st, palette)
+    )
     # 3. Équipes / Effectifs
     titre_eff = (
         "Pointage nominatif des équipes" if doc_data.get("equipes") else "Effectifs présents"
     )
     ajouter_section(titre_eff, _section_equipes(doc_data, st))
     # 4. Avancement des travaux
-    ajouter_section("Avancement des travaux par tâche du jour", _section_travaux(doc_data, st))
+    ajouter_section(
+        "Avancement des travaux par tâche du jour",
+        _section_travaux(doc_data, st, palette),
+    )
     # 5. Matériaux
     ajouter_section("Matériaux et consommables suivis", _section_materiaux(doc_data, st))
     # 6. Livraisons
@@ -2106,12 +2500,12 @@ def generer_pdf_journal_chantier(rapport, journal=None) -> bytes:
             "Actions prévues pour le prochain jour ouvré", _section_previsions(doc_data, st)
         )
     # 14. Note du rédacteur
-    ajouter_section("Points d'attention du rédacteur", _section_note(doc_data, st))
+    ajouter_section("Points d'attention du rédacteur", _section_note(doc_data, st, palette))
     # 15. Circuit de signatures
     ajouter_section(
         "Circuit de signatures — Rédaction -> Validation -> Approbation",
-        _section_circuit(doc_data, st),
+        _section_circuit(doc_data, st, palette),
     )
 
-    doc.build(story, canvasmaker=_fabrique_canvas(pied_lignes, doc_data.get("reference") or ""))
+    doc.build(story, canvasmaker=_fabrique_canvas(lignes_pied_wrap, marge_bas))
     return buf.getvalue()

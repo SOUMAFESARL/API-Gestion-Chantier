@@ -7,6 +7,7 @@ ligne porte un libellé ou une référence `ETANCHEITE` qui la rend idempotente.
 from __future__ import annotations
 
 from datetime import timedelta
+from decimal import Decimal
 
 from django.utils import timezone
 
@@ -25,6 +26,7 @@ def completer(slug: str) -> None:
     with contexte_entreprise(entreprise):
         _projets(slug)
         _ged(slug)
+        _stock_et_tiers(slug)
 
 
 def _projets(slug: str) -> None:
@@ -72,12 +74,21 @@ def _projets(slug: str) -> None:
         Dependance.objects.create(projet=projet, predecesseur=feuilles[0], successeur=feuilles[1])
 
 
-def _ged(slug: str) -> None:
+def _fichier_pdf_vierge(nom_fichier: str):
+    """Produit un fichier PDF minimal en mémoire pour les pièces jointes de test."""
     import io
 
     from django.core.files.uploadedfile import SimpleUploadedFile
     from pypdf import PdfWriter
 
+    tampon = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(tampon)
+    return SimpleUploadedFile(nom_fichier, tampon.getvalue(), content_type="application/pdf")
+
+
+def _ged(slug: str) -> None:
     from apps.accounts.models import Utilisateur
     from apps.core.enums import CategorieDocument
     from apps.ged.models import Document, PartageDocument
@@ -90,15 +101,7 @@ def _ged(slug: str) -> None:
     nom_doc = f"Document {MARQUE}"
     doc = Document.objects.filter(projet=projet, nom=nom_doc).first()
     if doc is None:
-        tampon = io.BytesIO()
-        writer = PdfWriter()
-        writer.add_blank_page(width=200, height=200)
-        writer.write(tampon)
-        fichier = SimpleUploadedFile(
-            f"etancheite_{slug}.pdf",
-            tampon.getvalue(),
-            content_type="application/pdf",
-        )
+        fichier = _fichier_pdf_vierge(f"etancheite_{slug}.pdf")
         doc, _version = deposer_document(
             projet=projet,
             categorie=CategorieDocument.PLANS,
@@ -109,6 +112,119 @@ def _ged(slug: str) -> None:
         )
     if not PartageDocument.objects.filter(document=doc).exists():
         creer_partage_document(document=doc, utilisateur=fondateur, destinataire=MARQUE)
+
+
+def _stock_et_tiers(slug: str) -> None:
+    """Crée les enregistrements stock, parc et article fournisseur nécessaires aux routes F9."""
+    from apps.accounts.models import Utilisateur
+    from apps.projets.models import Projet
+    from apps.stock.models import (
+        AchatDirectTerrain,
+        ArticleCatalogue,
+        BonCommande,
+        DemandeApprovisionnement,
+        EquipementParc,
+        MobilisationEquipement,
+        ReceptionChantier,
+        SessionInventaire,
+        TransfertStock,
+    )
+    from apps.tiers.models import ArticleFournisseur, Tiers
+
+    projet = Projet.objects.get(reference="TEST-2026-002")
+    projet_dest = Projet.objects.get(reference="TEST-2026-006")
+    fondateur = Utilisateur.objects.filter(is_owner=True).first()
+    tiers = Tiers.objects.order_by("pk").first()
+
+    article = ArticleCatalogue.objects.filter(code=f"ART-{MARQUE}").first()
+    if article is None:
+        article = ArticleCatalogue.objects.create(
+            code=f"ART-{MARQUE}",
+            designation=f"Article {MARQUE}",
+        )
+
+    if tiers is not None and not ArticleFournisseur.objects.filter(
+        tiers=tiers, article=article
+    ).exists():
+        ArticleFournisseur.objects.create(
+            tiers=tiers,
+            article=article,
+            reference_fournisseur=MARQUE,
+        )
+
+    ref_da = f"DA-{MARQUE}-{slug}"
+    da = DemandeApprovisionnement.objects.filter(reference=ref_da).first()
+    if da is None:
+        da = DemandeApprovisionnement.objects.create(
+            reference=ref_da,
+            projet=projet,
+            emetteur=fondateur,
+        )
+
+    ref_bc = f"BC-{MARQUE}-{slug}"
+    bc = BonCommande.objects.filter(reference=ref_bc).first()
+    if bc is None:
+        bc = BonCommande.objects.create(
+            reference=ref_bc,
+            demande_appro=da,
+            projet=projet,
+            fournisseur=tiers,
+            emetteur=fondateur,
+        )
+
+    if not ReceptionChantier.objects.filter(bon_commande=bc).exists():
+        ReceptionChantier.objects.create(
+            bon_commande=bc,
+            magasinier=fondateur,
+            numero_brv=f"BRV-{MARQUE}-{slug}",
+        )
+
+    ref_ad = f"AD-{MARQUE}-{slug}"
+    if not AchatDirectTerrain.objects.filter(reference=ref_ad).exists():
+        AchatDirectTerrain.objects.create(
+            reference=ref_ad,
+            projet=projet,
+            article=article,
+            fournisseur=tiers,
+            quantite=Decimal("1.000"),
+            acheteur=fondateur,
+            fichier_justificatif=_fichier_pdf_vierge(f"ad_etancheite_{slug}.pdf"),
+        )
+
+    ref_tr = f"TR-{MARQUE}-{slug}"
+    if not TransfertStock.objects.filter(reference=ref_tr).exists():
+        TransfertStock.objects.create(
+            reference=ref_tr,
+            projet_source=projet,
+            projet_destination=projet_dest,
+            article=article,
+            quantite_expediee=Decimal("1.000"),
+            expedie_par=fondateur,
+            motif=MARQUE,
+        )
+
+    ref_inv = f"INV-{MARQUE}-{slug}"
+    if not SessionInventaire.objects.filter(reference=ref_inv).exists():
+        SessionInventaire.objects.create(
+            reference=ref_inv,
+            projet=projet,
+            magasinier=fondateur,
+        )
+
+    equipement = EquipementParc.objects.filter(code=f"EQ-{MARQUE}").first()
+    if equipement is None:
+        equipement = EquipementParc.objects.create(
+            code=f"EQ-{MARQUE}",
+            designation=f"Engin {MARQUE}",
+            projet_actuel=projet,
+        )
+
+    if not MobilisationEquipement.objects.filter(equipement=equipement, projet=projet).exists():
+        MobilisationEquipement.objects.create(
+            equipement=equipement,
+            projet=projet,
+            responsable=fondateur,
+        )
 
 
 def _facturation(entreprise, slug: str) -> None:

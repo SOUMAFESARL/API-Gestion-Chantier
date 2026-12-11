@@ -20,6 +20,8 @@ METHODES = ("get", "post", "put", "patch", "delete")
 
 # Paramètre d'URL → modèle dont on essaie l'identifiant d'une ligne de B. La clé est le segment
 # d'URL qui précède le paramètre, et le nom du paramètre : `projets/<uuid:pk>` → `Projet`.
+# Quand deux routes partagent un même nom de segment pour des modèles distincts (ex. `articles`),
+# le couple `(gabarit_complet, parametre)` désambiguïse la cible.
 CIBLES: dict[tuple[str, str], str] = {
     ("projets", "pk"): "projets.Projet",
     ("projets", "projet_id"): "projets.Projet",
@@ -45,6 +47,17 @@ CIBLES: dict[tuple[str, str], str] = {
     ("syntheses", "pk"): "chantier.SynthesePeriodique",
     ("journal", "identifiant"): "chantier.JournalChantier",
     ("tiers", "pk"): "tiers.Tiers",
+    ("tiers", "tiers_id"): "tiers.Tiers",
+    ("api/v1/tiers/<uuid:tiers_id>/articles/<uuid:pk>/", "pk"): "tiers.ArticleFournisseur",
+    ("api/v1/stocks/articles/<uuid:pk>/", "pk"): "stock.ArticleCatalogue",
+    ("demandes", "pk"): "stock.DemandeApprovisionnement",
+    ("commandes", "pk"): "stock.BonCommande",
+    ("receptions", "pk"): "stock.ReceptionChantier",
+    ("achats-directs", "pk"): "stock.AchatDirectTerrain",
+    ("transferts", "pk"): "stock.TransfertStock",
+    ("inventaires", "pk"): "stock.SessionInventaire",
+    ("equipements", "pk"): "stock.EquipementParc",
+    ("mobilisations", "mob_id"): "stock.MobilisationEquipement",
     ("collaborateurs", "pk"): "accounts.Utilisateur",
     ("invitations", "pk"): "accounts.Utilisateur",
     ("comptes", "pk"): "accounts.Utilisateur",
@@ -232,7 +245,9 @@ def toutes_les_routes() -> list[Route]:
 
 def cible(route: Route, parametre: str) -> str | None:
     """Le modèle (`app.Modele` ou `app.Modele.champ`) qu'un paramètre désigne, ou `None`."""
-    return CIBLES.get((route.segment(parametre), parametre))
+    return CIBLES.get((route.gabarit, parametre)) or CIBLES.get(
+        (route.segment(parametre), parametre)
+    )
 
 
 # --------------------------------------------------------------------------

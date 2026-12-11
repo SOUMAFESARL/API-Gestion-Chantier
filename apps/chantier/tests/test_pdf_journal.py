@@ -230,13 +230,20 @@ def test_endpoint_pdf_journal_genere_document_fidele_avec_photo_et_sections(entr
 
     lecteur = PdfReader(BytesIO(res.content))
     texte_complet = "\n".join(page.extract_text() or "" for page in lecteur.pages)
-    assert "Tour Horizon Plateau" in texte_complet
+    assert "Journal de chantier quotidien" in texte_complet
+    assert texte_complet.index("Journal de chantier quotidien") < texte_complet.index(
+        "Tour Horizon Plateau"
+    )
     assert "Identification et chiffres du jour" in texte_complet
     assert "Coulage plancher R+2" in texte_complet
     assert "Ciment CPJ 45" in texte_complet
+    assert "Stock début" in texte_complet
+    assert "Stock fin" in texte_complet
     assert "Grue" in texte_complet
     assert "Rédaction" in texte_complet and "Approbation" in texte_complet
     assert "Vue ferraillage dalle R+2" in texte_complet
+    assert "Signature numérique horodatée" in texte_complet
+    assert "Document généré le" not in texte_complet
 
     # Vérifier la présence d'au moins une image XObject embarquée (photo géolocalisée)
     nb_images = sum(len(page.images) for page in lecteur.pages)
@@ -276,6 +283,8 @@ def test_ged_archive_reutilise_generateur_fidele_et_repli_sans_journal(entrepris
     texte_repli = "\n".join(page.extract_text() or "" for page in lecteur_repli.pages)
     assert "Tour Horizon Plateau" in texte_repli
     assert "Pluie fine" in texte_repli
+    assert "Absents" in texte_repli
+    assert "Document généré le" not in texte_repli
 
     # Archivage GED automatique v1 puis régénération forcée v2
     bilan_v1 = archiver_rapport_approuve(rapport, notifier=False)

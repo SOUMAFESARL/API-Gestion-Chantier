@@ -83,6 +83,7 @@ class Entreprise(models.Model):
     )
 
     email_contact = models.EmailField(_("email de contact"))
+    site_web = models.CharField(_("site web"), max_length=255, blank=True, default="")
     telephone_contact = models.CharField(_("téléphone de contact"), max_length=20, blank=True)
 
     statut = models.CharField(

@@ -395,7 +395,7 @@ _PERMISSIONS_LECTURE = {
 ROLES_PERSONNALISES = {
     "IT": ("Ingénieur / Technicien", "Contrôle qualité, suivi des non-conformités et vérification des documents techniques", _PERMISSIONS_IT),
     "MOE": ("Maître d'Œuvre", "Supervision technique, coordination architecturale et validation des avancements", _PERMISSIONS_LECTURE),
-    "MOA": ("Maître d'Ouvrage (Client)", "Suivi de l'avancement global du chantier et consultation des rapports d'activité", _PERMISSIONS_LECTURE),
+    "MOA": ("Maître d'ouvrage", "Suivi de l'avancement global du chantier et consultation des rapports d'activité", _PERMISSIONS_LECTURE),
 }
 
 

@@ -1,11 +1,14 @@
 import json
+import re
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.storage import default_storage
+from django.core.validators import URLValidator
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
-from apps.entreprises.selectors import entreprise_courante
 from apps.entreprises.models import TelephoneEntreprise
+from apps.entreprises.selectors import entreprise_courante
 from apps.entreprises.serializers.responses import (
     EtatProvisionnementResponseSerializer,
     RenvoiActivationResponseSerializer,
@@ -295,12 +298,16 @@ class EntrepriseSerializer(serializers.Serializer):
     logo_1x = serializers.SerializerMethodField()
     logo_original = serializers.SerializerMethodField()
     couleur_primaire = serializers.CharField(max_length=7, required=False, allow_blank=True)
+    extraire_couleur_logo = serializers.BooleanField(
+        required=False, write_only=True, default=False
+    )
     fichier_logo = serializers.ImageField(required=False, write_only=True)
     # `logo: ""` effaçait le logo tant que le champ était inscriptible. Il ne
     # l'est plus : l'intention se déclare, au lieu de se déduire d'une chaîne
     # vide qu'un formulaire peut envoyer sans le vouloir.
     retirer_logo = serializers.BooleanField(required=False, write_only=True, default=False)
     email_contact = serializers.EmailField(required=False, allow_blank=True)
+    site_web = serializers.CharField(max_length=255, required=False, allow_blank=True)
     telephone_contact = serializers.CharField(max_length=30, required=False, allow_blank=True)
     telephones = ChampListeTelephones(required=False)
     statut = serializers.CharField(read_only=True)
@@ -339,6 +346,26 @@ class EntrepriseSerializer(serializers.Serializer):
                 _("Cette adresse email est déjà associée à une autre entreprise.")
             )
         return valeur
+
+    def validate_site_web(self, valeur: str) -> str:
+        propre = (valeur or "").strip()
+        if not propre:
+            return ""
+        if re.search(r"\s", propre):
+            raise serializers.ValidationError(
+                _("L'adresse du site web ne doit pas contenir d'espaces.")
+            )
+        cible = (
+            propre if re.match(r"^https?://", propre, flags=re.IGNORECASE) else f"https://{propre}"
+        )
+        validateur = URLValidator(schemes=["http", "https"])
+        try:
+            validateur(cible)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                _("Saisissez une adresse de site web valide (ex. : https://monentreprise.ci).")
+            ) from exc
+        return cible
 
     def _url(self, cle: str) -> str:
         """Clé de stockage -> URL absolue.

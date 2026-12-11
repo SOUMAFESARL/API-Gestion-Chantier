@@ -25,7 +25,7 @@ __all__ = [
 ]
 
 _LIBELLES_REFERENCES = {
-    "projets": "des projets (client / maître d'ouvrage)",
+    "projets": "des projets (maître d'ouvrage)",
     "elements": "des lots ou activités du découpage (titulaire)",
     "equipes": "des équipes de chantier (entreprise partenaire)",
     "main_oeuvre": "des personnes du registre de main-d'œuvre",

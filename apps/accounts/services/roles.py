@@ -44,7 +44,7 @@ ROLES_SYSTEME_INFOS = {
         "Saisie terrain : avancement, incidents, photos, pointage (interface mobile simplifiée)",
     ),
     RoleGlobal.MAITRE_OUVRAGE: (
-        "Maître d'Ouvrage (Client)",
+        "Maître d'ouvrage",
         "Suivi de l'avancement global du chantier et consultation des rapports d'activité",
     ),
     RoleGlobal.MAITRE_OEUVRE: (

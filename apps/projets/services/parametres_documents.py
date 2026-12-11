@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from django.core.files.storage import default_storage
 
+from apps.entreprises.services.telephones import formater_telephone_affichage
 from apps.projets.models.parametres_documents import ParametresDocuments
 
 __all__ = ["resoudre_documents", "valeurs_mentions"]
@@ -27,11 +28,7 @@ def _telephone_principal(entreprise) -> str:
 
 
 def valeurs_mentions(entreprise) -> dict[str, str]:
-    """Ligne imprimable de chaque code de mention (chaîne vide = rien à imprimer).
-
-    `site_web` n'existe pas sur l'entreprise : sa ligne reste vide, et donc omise,
-    tant qu'aucun champ ne le porte.
-    """
+    """Ligne imprimable de chaque code de mention (chaîne vide = rien à imprimer)."""
 
     def propre(valeur) -> str:
         return " ".join(str(valeur or "").split())
@@ -40,6 +37,8 @@ def valeurs_mentions(entreprise) -> dict[str, str]:
         valeur = propre(valeur)
         return f"{libelle} : {valeur}" if valeur else ""
 
+    telephone = formater_telephone_affichage(_telephone_principal(entreprise))
+
     return {
         "raison_sociale": propre(entreprise.raison_sociale),
         "nom_commercial": propre(entreprise.nom_commercial),
@@ -47,7 +46,7 @@ def valeurs_mentions(entreprise) -> dict[str, str]:
         "nif": avec_libelle("NIF", entreprise.nif),
         "adresse": propre(entreprise.adresse),
         "ville": propre(entreprise.ville),
-        "telephone": avec_libelle("Tél", _telephone_principal(entreprise)),
+        "telephone": avec_libelle("Tél", telephone),
         "email": avec_libelle("Email", entreprise.email_contact),
         "site_web": avec_libelle("Site web", getattr(entreprise, "site_web", "")),
     }

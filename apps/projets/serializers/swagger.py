@@ -159,7 +159,7 @@ class ProjetPostSerializer(ProjetCreationSerializer):
     client_id = serializers.UUIDField(
         required=False,
         allow_null=True,
-        help_text="Identifiant du Tiers client / maître d'ouvrage (optionnel).",
+        help_text="Identifiant du Tiers maître d'ouvrage (optionnel).",
     )
     maitre_ouvrage = serializers.CharField(max_length=200, required=False, allow_blank=True)
     informations_complementaires = serializers.JSONField(
@@ -405,7 +405,7 @@ class ContratProjetSerializer(serializers.ModelSerializer):
 
 
 class ClientResumeProjetSerializer(serializers.Serializer):
-    """Coordonnées dynamiques du Tiers client / maître d'ouvrage."""
+    """Coordonnées dynamiques du Tiers maître d'ouvrage."""
 
     id = serializers.UUIDField()
     raison_sociale = serializers.CharField()

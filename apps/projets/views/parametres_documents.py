@@ -15,12 +15,12 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.entreprises.selectors import entreprise_courante
 from apps.audit.services import journaliser
 from apps.core.droits import APermission
 from apps.core.enums import ActionAudit
 from apps.core.exceptions import RequeteRefusee
 from apps.core.ip_restriction import extraire_ip_client
+from apps.entreprises.selectors import entreprise_courante
 from apps.projets.models.parametres_documents import ParametresDocuments
 from apps.projets.serializers.parametres_documents import (
     DocumentsReponseSerializer,
@@ -68,7 +68,7 @@ class ParametresDocumentsView(APIView):
     )
     def get(self, request):
         entreprise = _entreprise(request)
-        return Response(_corps(request, entreprise, ParametresDocuments.courant()))
+        return Response(_corps(request, entreprise, ParametresDocuments.courant(entreprise)))
 
     @extend_schema(
         summary="Modifier l'en-tête et le pied des documents",
@@ -87,7 +87,7 @@ class ParametresDocumentsView(APIView):
     def patch(self, request):
         entreprise = _entreprise(request)
         with transaction.atomic():
-            parametres = ParametresDocuments.courant()
+            parametres = ParametresDocuments.courant(entreprise)
             serializer = ParametresDocumentsSerializer(
                 instance=parametres, data=request.data, partial=True
             )

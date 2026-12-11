@@ -7,8 +7,8 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from apps.core.contexte import contexte_entreprise
 from apps.audit.services import journaliser
+from apps.core.contexte import contexte_entreprise
 from apps.core.enums import ActionAudit
 from apps.entreprises.models import TelephoneEntreprise
 
@@ -22,9 +22,61 @@ __all__ = [
     "SEPARATEURS",
     "definir_telephone_principal",
     "est_e164",
+    "formater_telephone_affichage",
     "normaliser_telephone",
     "remplacer_telephones",
 ]
+
+# Regroupement national pour l'affichage lisible sur documents et apercus
+# (sync frontend `telephone.ts`).
+_INDICATIFS_AFFICHAGE: tuple[tuple[str, tuple[int, ...]], ...] = tuple(
+    sorted(
+        (
+            ("+225", (2, 2, 2, 2, 2)),
+            ("+221", (2, 3, 2, 2)),
+            ("+237", (1, 2, 2, 2, 2)),
+            ("+226", (2, 2, 2, 2)),
+            ("+223", (2, 2, 2, 2)),
+            ("+228", (2, 2, 2, 2)),
+            ("+229", (2, 2, 2, 2)),
+            ("+224", (3, 2, 2, 2)),
+            ("+241", (2, 2, 2, 2)),
+        ),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+)
+
+
+def _decouper_chiffres(chiffres: str, groupes: tuple[int, ...] | None = None) -> str:
+    morceaux: list[str] = []
+    reste = chiffres
+    if groupes:
+        for taille in groupes:
+            if not reste:
+                break
+            morceaux.append(reste[:taille])
+            reste = reste[taille:]
+    pas = 2 if groupes else 3
+    while reste:
+        morceaux.append(reste[:pas])
+        reste = reste[pas:]
+    return " ".join(morceaux)
+
+
+def formater_telephone_affichage(valeur: str | None) -> str:
+    """Met un numéro E.164 en forme lisible (`+22527213344` -> `+225 27 21 33 44`)."""
+    norm = normaliser_telephone(valeur)
+    if not norm:
+        return ""
+    if not norm.startswith("+"):
+        return (valeur or "").strip()
+    for indicatif, groupes in _INDICATIFS_AFFICHAGE:
+        if norm.startswith(indicatif):
+            national = re.sub(r"\D", "", norm[len(indicatif) :])
+            return f"{indicatif} {_decouper_chiffres(national, groupes)}".strip()
+    chiffres = re.sub(r"\D", "", norm[1:])
+    return f"+{_decouper_chiffres(chiffres)}" if chiffres else ""
 
 
 def normaliser_telephone(valeur: str | None) -> str:

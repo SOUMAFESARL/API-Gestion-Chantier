@@ -72,7 +72,7 @@ class Projet(ModeleEntreprise):
         blank=True,
         on_delete=models.RESTRICT,
         related_name="projets",
-        verbose_name=_("client / maître d'ouvrage"),
+        verbose_name=_("maître d'ouvrage"),
     )
     maitre_ouvrage = models.CharField(_("maître d'ouvrage"), max_length=200, blank=True)
     maitre_oeuvre = models.CharField(

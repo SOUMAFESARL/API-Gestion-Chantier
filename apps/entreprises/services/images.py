@@ -31,6 +31,13 @@ from PIL import Image
 # Protection serveur contre les bombes de décompression (30 millions de pixels max)
 Image.MAX_IMAGE_PIXELS = 30_000_000
 
+__all__ = [
+    "extraire_couleur_depuis_cle",
+    "extraire_couleur_dominante_cielab",
+    "supprimer_cles_logo",
+    "traiter_logo_entreprise",
+]
+
 # ---------------------------------------------------------------------------
 # 1. Espaces Colorimétriques : sRGB, Linéaire et CIELAB
 # ---------------------------------------------------------------------------
@@ -491,3 +498,28 @@ def traiter_logo_entreprise(
         "on_dominant": analyse_couleur["on_dominant"],
         "palette": analyse_couleur["palette"],
     }
+
+
+def extraire_couleur_depuis_cle(cle: str) -> str | None:
+    """Extrait la couleur dominante d'un logo déjà stocké (renvoie un hex `#RRGGBB` ou `None`)."""
+    if not cle or not default_storage.exists(cle):
+        return None
+    with default_storage.open(cle, "rb") as flux:
+        im = Image.open(flux).convert("RGBA")
+        rgba = np.asarray(im, dtype=np.float32) / np.float32(255.0)
+    analyse = extraire_couleur_dominante_cielab(rgba)
+    couleur = (analyse.get("dominant_color") or "").strip().upper()
+    return couleur or None
+
+
+def supprimer_cles_logo(cles: list[str], *, garder: tuple[str, ...] = ()) -> None:
+    """Supprime les anciennes variantes de logo de `default_storage` sans faire échouer le flux."""
+    protegees = {c for c in garder if c}
+    for cle in {c for c in cles if c}:
+        if cle in protegees:
+            continue
+        try:
+            if default_storage.exists(cle):
+                default_storage.delete(cle)
+        except Exception:
+            continue

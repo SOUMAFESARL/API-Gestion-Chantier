@@ -17,7 +17,7 @@ class RoleGlobal(models.TextChoices):
     CHEF_PROJET = "CP", "Chef de Projet"
     CONDUCTEUR_TRAVAUX = "CT", "Conducteur de Travaux"
     CHEF_CHANTIER = "CC", "Chef de Chantier"
-    MAITRE_OUVRAGE = "MOA", "Maître d'Ouvrage (Client)"
+    MAITRE_OUVRAGE = "MOA", "Maître d'ouvrage"
     MAITRE_OEUVRE = "MOE", "Maître d'Œuvre"
     VISITEUR = "VI", "Consultant lecture"
 
@@ -31,7 +31,7 @@ class RoleProjet(models.TextChoices):
     CHEF_PROJET = "CP", "Chef de Projet"
     CONDUCTEUR_TRAVAUX = "CT", "Conducteur de Travaux"
     CHEF_CHANTIER = "CC", "Chef de Chantier"
-    MAITRE_OUVRAGE = "MOA", "Maître d'Ouvrage (Client)"
+    MAITRE_OUVRAGE = "MOA", "Maître d'ouvrage"
     MAITRE_OEUVRE = "MOE", "Maître d'Œuvre"
     VISITEUR = "VI", "Consultant lecture"
 
@@ -224,7 +224,7 @@ class TypeTiers(models.TextChoices):
 
 
 class RoleTiersChoix(models.TextChoices):
-    CLIENT_MOA = "CLIENT_MOA", "Client / Maître d'ouvrage"
+    CLIENT_MOA = "CLIENT_MOA", "Maître d'ouvrage"
     MAITRE_OEUVRE = "MAITRE_OEUVRE", "Maître d'œuvre"
     FOURNISSEUR = "FOURNISSEUR", "Fournisseur"
     SOUS_TRAITANT = "SOUS_TRAITANT", "Sous-traitant"

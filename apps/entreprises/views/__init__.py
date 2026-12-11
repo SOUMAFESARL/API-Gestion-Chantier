@@ -24,10 +24,10 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from apps.entreprises.selectors import entreprise_courante
 from apps.core.exceptions import RequeteRefusee
 from apps.core.ip_restriction import extraire_ip_client
 from apps.entreprises.models import DUREE_LIEN_ACTIVATION, DemandeInscription
+from apps.entreprises.selectors import entreprise_courante
 from apps.entreprises.serializers import (
     AccuseActivationSerializer,
     AccuseInscriptionSerializer,
@@ -313,33 +313,25 @@ class EtatProvisionnementView(APIView):
         return Response({"statut": "PROVISIONNEMENT"})
 
 
-def _rafraichir_couleur_logo_si_defaut(entreprise) -> None:
-    """Extrait la couleur dominante d'un logo déjà enregistré si `couleur_primaire` est restée au défaut."""
-    if not entreprise or not getattr(entreprise, "logo", ""):
-        return
-    couleur_actuelle = (getattr(entreprise, "couleur_primaire", "") or "").strip().upper()
-    if couleur_actuelle and couleur_actuelle != "#D4652A":
-        return
-    try:
-        from django.core.files.storage import default_storage
-        from PIL import Image
-        import numpy as np
-        from apps.entreprises.services.images import extraire_couleur_dominante_cielab
+_COULEUR_PRIMAIRE_DEFAUT = "#D4652A"
+_CHAMPS_AUDITES_ENTREPRISE = (
+    "raison_sociale",
+    "nom_commercial",
+    "ville",
+    "adresse",
+    "rccm",
+    "nif",
+    "email_contact",
+    "site_web",
+    "couleur_primaire",
+    "logo",
+    "seuil_achat_direct_centimes",
+    "mode_equipe_reduite",
+)
 
-        cle = entreprise.logo or entreprise.logo_original
-        if not cle or not default_storage.exists(cle):
-            return
-        with default_storage.open(cle, "rb") as flux:
-            im = Image.open(flux).convert("RGBA")
-            rgba = np.asarray(im, dtype=np.float32) / np.float32(255.0)
-        analyse = extraire_couleur_dominante_cielab(rgba)
-        dominante = (analyse.get("dominant_color") or "#F97316").upper()
-        if dominante == "#D4652A":
-            dominante = "#D4652B"
-        entreprise.couleur_primaire = dominante
-        entreprise.save(update_fields=["couleur_primaire"])
-    except Exception:
-        pass
+
+def _instantanee_entreprise(entreprise) -> dict:
+    return {champ: getattr(entreprise, champ, None) for champ in _CHAMPS_AUDITES_ENTREPRISE}
 
 
 def _sauvegarder_entreprise(entreprise, request) -> Response:
@@ -357,13 +349,20 @@ def _sauvegarder_entreprise(entreprise, request) -> Response:
     donnees = dict(serializer.validated_data)
     fichier_logo = donnees.pop("fichier_logo", None)
     retirer_logo = donnees.pop("retirer_logo", False)
+    extraire_couleur_logo = donnees.pop("extraire_couleur_logo", False)
     telephones = donnees.pop("telephones", None)
     telephone_contact_envoye = donnees.pop("telephone_contact", None)
     fond_retire = None
+    anciennes_cles_logo = [entreprise.logo, entreprise.logo_1x, entreprise.logo_original]
+    a_supprimer_logo: list[str] = []
+    valeur_avant = _instantanee_entreprise(entreprise)
 
     with transaction.atomic():
         if fichier_logo:
-            from apps.entreprises.services.images import traiter_logo_entreprise
+            from apps.entreprises.services.images import (
+                supprimer_cles_logo,
+                traiter_logo_entreprise,
+            )
 
             resultat_logo = traiter_logo_entreprise(
                 fichier_ou_flux=fichier_logo,
@@ -372,8 +371,7 @@ def _sauvegarder_entreprise(entreprise, request) -> Response:
             )
             # Les trois variantes sont conservées. Le 24 px et le 48 px sont
             # taillés pour les deux densités d'écran de la barre ; l'original
-            # recadré sert aux documents. Le service les produisait déjà tous
-            # les trois — seul le 48 était retenu.
+            # recadré sert aux documents.
             entreprise.logo = resultat_logo["cle_2x"]
             entreprise.logo_1x = resultat_logo["cle_1x"]
             entreprise.logo_original = resultat_logo["cle_original"]
@@ -381,12 +379,26 @@ def _sauvegarder_entreprise(entreprise, request) -> Response:
             donnees["couleur_primaire"] = (
                 donnees.get("couleur_primaire") or resultat_logo["dominant_color"]
             )
+            a_supprimer_logo = anciennes_cles_logo
 
         elif retirer_logo:
+            from apps.entreprises.services.images import supprimer_cles_logo
+
             entreprise.logo = ""
             entreprise.logo_1x = ""
             entreprise.logo_original = ""
-            donnees["couleur_primaire"] = ""
+            if not donnees.get("couleur_primaire"):
+                donnees["couleur_primaire"] = _COULEUR_PRIMAIRE_DEFAUT
+            a_supprimer_logo = anciennes_cles_logo
+
+        elif extraire_couleur_logo and not donnees.get("couleur_primaire"):
+            from apps.entreprises.services.images import extraire_couleur_depuis_cle
+
+            cle_cible = entreprise.logo_original or entreprise.logo
+            if cle_cible:
+                couleur_extraite = extraire_couleur_depuis_cle(cle_cible)
+                if couleur_extraite:
+                    donnees["couleur_primaire"] = couleur_extraite
 
         for champ, valeur in donnees.items():
             setattr(entreprise, champ, valeur)
@@ -416,6 +428,28 @@ def _sauvegarder_entreprise(entreprise, request) -> Response:
                 auteur_id=auteur_id,
                 adresse_ip=ip_client,
                 appareil=appareil,
+            )
+
+        valeur_apres = _instantanee_entreprise(entreprise)
+        if valeur_avant != valeur_apres:
+            from apps.audit.services import journaliser
+            from apps.core.enums import ActionAudit
+
+            journaliser(
+                action=ActionAudit.MODIFICATION,
+                type_entite="entreprise",
+                entite_id=entreprise.pk,
+                utilisateur_id=auteur_id,
+                valeur_avant=valeur_avant,
+                valeur_apres=valeur_apres,
+                adresse_ip=ip_client or None,
+                appareil=appareil,
+            )
+
+        if a_supprimer_logo:
+            cles_conservees = (entreprise.logo, entreprise.logo_1x, entreprise.logo_original)
+            transaction.on_commit(
+                lambda: supprimer_cles_logo(a_supprimer_logo, garder=cles_conservees)
             )
 
     retour = EntrepriseSerializer(entreprise, context={"request": request})
@@ -448,7 +482,6 @@ class EntrepriseView(APIView):
         entreprise = entreprise_courante()
         if entreprise is None:
             raise RequeteRefusee(_("Aucune entreprise active."))
-        _rafraichir_couleur_logo_si_defaut(entreprise)
         serializer = EntrepriseSerializer(entreprise, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -472,7 +505,7 @@ class EntrepriseView(APIView):
 
 
 class ConfigurationEntrepriseView(APIView):
-    """`GET` et `POST /api/v1/parametres/configuration/` — Configuration d'entreprise dans les paramètres."""
+    """`GET` et `POST /api/v1/parametres/configuration/` — Configuration d'entreprise."""
 
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
@@ -490,7 +523,6 @@ class ConfigurationEntrepriseView(APIView):
         entreprise = entreprise_courante()
         if entreprise is None:
             raise RequeteRefusee(_("Aucune entreprise active."))
-        _rafraichir_couleur_logo_si_defaut(entreprise)
         serializer = EntrepriseSerializer(entreprise, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 

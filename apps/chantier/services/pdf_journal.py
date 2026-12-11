@@ -359,7 +359,7 @@ _DECIDEURS = {
     "APPROBATION": "Approbateur projet",
     "MAITRE_OEUVRE": "Maître d'œuvre",
     "BUREAU_CONTROLE": "Bureau de contrôle",
-    "CLIENT": "Client / maître d'ouvrage",
+    "CLIENT": "Maître d'ouvrage",
     "AUTORITE": "Autorité administrative",
 }
 
@@ -474,6 +474,13 @@ def _couleurs_ton(ton: str, palette: dict[str, Any] | None = None):
 
 def _styles(palette: dict[str, Any]) -> dict[str, ParagraphStyle]:
     return {
+        "etp_nom": ParagraphStyle(
+            "etp_nom",
+            fontName="Helvetica-Bold",
+            fontSize=10,
+            leading=13,
+            textColor=C_N900,
+        ),
         "etp_mention": ParagraphStyle(
             "etp_mention",
             fontName="Helvetica",
@@ -841,9 +848,9 @@ def _entete_document(
     doc_data: dict[str, Any], entreprise, st: dict[str, ParagraphStyle], palette: dict[str, Any]
 ) -> Table:
     """En-tête pure d'entreprise (fond blanc) puis bloc titre proéminent."""
-    parametres = ParametresDocuments.courant()
+    parametres = ParametresDocuments.courant(entreprise)
     resolu = svc_docs.resoudre_documents(parametres, entreprise)
-    lignes_entete = resolu.get("entete", {}).get("lignes") or []
+    lignes_entete = list(resolu.get("entete", {}).get("lignes") or [])
     logo_img = (
         _charger_logo_entreprise(entreprise, palette) if parametres.entete_afficher_logo else None
     )
@@ -854,13 +861,24 @@ def _entete_document(
         gauche_elements.append(logo_img)
         if lignes_entete:
             gauche_elements.append(Spacer(1, 2.5))
+    elif entreprise is not None:
+        nom_etp = (
+            getattr(entreprise, "nom_commercial", "")
+            or getattr(entreprise, "raison_sociale", "")
+            or getattr(entreprise, "nom", "")
+        ).strip()
+        if nom_etp:
+            gauche_elements.append(Paragraph(_esc(nom_etp), st["etp_nom"]))
+            lignes_entete = [
+                ligne
+                for ligne in lignes_entete
+                if _propre(ligne).casefold() != _propre(nom_etp).casefold()
+            ]
+            if lignes_entete:
+                gauche_elements.append(Spacer(1, 2))
     if lignes_entete:
         mentions = "<br/>".join(_esc(ligne) for ligne in lignes_entete)
         gauche_elements.append(Paragraph(mentions, st["etp_mention"]))
-    elif logo_img is None and entreprise is not None:
-        nom_etp = getattr(entreprise, "raison_sociale", "") or getattr(entreprise, "nom", "")
-        if nom_etp:
-            gauche_elements.append(Paragraph(_esc(nom_etp), st["sig_nom"]))
 
     # Bloc titre sous l'en-tête : intitulé du document en plus gros caractère puis objet & badges.
     chantier = doc_data["chantier"]
@@ -2414,7 +2432,7 @@ def generer_pdf_journal_chantier(rapport, journal=None) -> bytes:
         or entreprise_courante()
     )
     palette = _palette_primaire(getattr(entreprise, "couleur_primaire", None))
-    resolu = svc_docs.resoudre_documents(ParametresDocuments.courant(), entreprise)
+    resolu = svc_docs.resoudre_documents(ParametresDocuments.courant(entreprise), entreprise)
     pied_lignes = resolu.get("pied", {}).get("lignes") or []
     lignes_pied_wrap = _preparer_lignes_pied(pied_lignes)
     marge_bas = _MARGE_BAS + max(0, len(lignes_pied_wrap) - 1) * 9

@@ -442,7 +442,7 @@ class ProjetCreationSerializer(serializers.Serializer):
                 tiers_client = Tiers.objects.filter(pk=client_id).first()
                 if tiers_client is None:
                     raise serializers.ValidationError(
-                        {"client_id": _("Le client / maître d'ouvrage sélectionné est introuvable.")}
+                        {"client_id": _("Le maître d'ouvrage sélectionné est introuvable.")}
                     )
                 attrs["client"] = tiers_client
                 attrs["maitre_ouvrage"] = tiers_client.raison_sociale

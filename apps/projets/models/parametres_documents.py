@@ -88,10 +88,13 @@ class ParametresDocuments(ModeleEntreprise):
         return "Paramètres des documents de l'entreprise"
 
     @classmethod
-    def courant(cls) -> ParametresDocuments:
+    def courant(cls, entreprise=None) -> ParametresDocuments:
         """Rend l'unique ligne de l'entreprise.
 
         La crée avec les valeurs par défaut si elle n'existe pas.
         """
+        if entreprise is not None:
+            instance, _ = cls.objects.get_or_create(entreprise=entreprise, cle="unique")
+            return instance
         instance, _ = cls.objects.get_or_create(cle="unique")
         return instance

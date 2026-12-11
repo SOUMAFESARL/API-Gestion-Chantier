@@ -89,6 +89,10 @@ def _exemple(modele, lignes, reference, exemples):
         lignes = lignes.filter(equipe_id=exemples["projets.EquipeChantier"])
     elif "document" in champs and "ged.Document" in exemples:
         lignes = lignes.filter(document_id=exemples["ged.Document"])
+    elif "equipement" in champs and "stock.EquipementParc" in exemples:
+        lignes = lignes.filter(equipement_id=exemples["stock.EquipementParc"])
+    elif "tiers" in champs and "tiers.Tiers" in exemples:
+        lignes = lignes.filter(tiers_id=exemples["tiers.Tiers"])
     elif "projet" in champs and lignes.filter(projet=reference).exists():
         lignes = lignes.filter(projet=reference)
     elif "rapport" in champs and lignes.filter(rapport__projet=reference).exists():

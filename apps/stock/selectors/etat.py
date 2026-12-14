@@ -276,6 +276,69 @@ def calculer_alertes_ruptures(
     return alertes
 
 
+def journal_stock(projets_ids, article_id=None):
+    mouvements = MouvementStock.objects.filter(projet_id__in=projets_ids)
+    if article_id:
+        mouvements = mouvements.filter(article_id=article_id)
+    return mouvements.select_related("projet", "auteur").order_by(
+        "-date_mouvement", "-cree_le", "-pk"
+    )
+
+
+def representer_mouvement(m, *, voir_montants):
+    item_m = {
+        "id": str(m.pk),
+        "horodatage": m.date_mouvement.isoformat(),
+        "projet_id": str(m.projet_id),
+        "projet_nom": m.projet.nom,
+        "article_id": str(m.article_id),
+        "type": m.type_mouvement,
+        "source": m.source,
+        "quantite": float(m.quantite_signee),
+        "reference": m.reference_piece,
+        "auteur": _personne(m.auteur),
+        "motif": m.motif,
+        "projet_destination_id": (
+            str(m.projet_destination_id) if m.projet_destination_id else None
+        ),
+        "parent_id": str(m.mouvement_parent_id) if m.mouvement_parent_id else None,
+    }
+    if voir_montants and m.cout_unitaire_centimes is not None:
+        item_m["cout_unitaire_centimes"] = m.cout_unitaire_centimes
+    return item_m
+
+
+def consulter_stock(user, request, rubrique, *, projet_id=None, article_id=None):
+    projets = projets_autorises_stock(user, request)
+    if projet_id:
+        projets = projets.filter(pk=projet_id)
+    ids = projets.values_list("pk", flat=True)
+    if rubrique == "journal":
+        return journal_stock(ids, article_id)
+
+    ids = list(ids)
+    if not ids:
+        return []
+    voir = peut_voir_montants(user, request)
+    articles = ArticleCatalogue.objects.all()
+    if article_id:
+        articles = articles.filter(pk=article_id)
+    soldes = calculer_soldes_chantier(
+        ids, {str(a.pk): a for a in articles}, voir_montants=voir
+    )
+    if rubrique == "soldes":
+        return soldes
+    fournisseurs = ArticleFournisseur.objects.select_related("tiers").order_by(
+        "-est_prefere", "tiers__raison_sociale"
+    )
+    if article_id:
+        fournisseurs = fournisseurs.filter(article_id=article_id)
+    alertes = calculer_alertes_ruptures(ids, soldes, fournisseurs, voir_montants=voir)
+    if article_id:
+        return [a for a in alertes if a["article_id"] == str(article_id)]
+    return alertes
+
+
 def lister_etat_stock(user, request=None) -> dict:
     """Assemble la vue complète du stock de chantier pour le frontend sans N+1."""
     voir_montants = peut_voir_montants(user, request)
@@ -620,32 +683,10 @@ def lister_etat_stock(user, request=None) -> dict:
         ).select_related("projet_source", "projet_destination", "expedie_par", "recu_par")
     ]
 
-    mouvements_data = []
-    for m in (
-        MouvementStock.objects.filter(projet_id__in=projets_ids)
-        .select_related("projet", "article", "auteur", "projet_destination")
-        .order_by("-date_mouvement", "-cree_le")[:500]
-    ):
-        item_m = {
-            "id": str(m.pk),
-            "horodatage": m.date_mouvement.isoformat(),
-            "projet_id": str(m.projet_id),
-            "projet_nom": m.projet.nom,
-            "article_id": str(m.article_id),
-            "type": m.type_mouvement,
-            "source": m.source,
-            "quantite": float(m.quantite_signee),
-            "reference": m.reference_piece,
-            "auteur": _personne(m.auteur),
-            "motif": m.motif,
-            "projet_destination_id": (
-                str(m.projet_destination_id) if m.projet_destination_id else None
-            ),
-            "parent_id": str(m.mouvement_parent_id) if m.mouvement_parent_id else None,
-        }
-        if voir_montants and m.cout_unitaire_centimes is not None:
-            item_m["cout_unitaire_centimes"] = m.cout_unitaire_centimes
-        mouvements_data.append(item_m)
+    mouvements_data = [
+        representer_mouvement(m, voir_montants=voir_montants)
+        for m in journal_stock(projets_ids)[:500]
+    ]
 
     inventaires_data = [
         {

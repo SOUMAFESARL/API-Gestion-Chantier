@@ -33,10 +33,14 @@ from apps.stock.views import (
     TransfertConfirmerView,
     TransfertExpedierView,
 )
+from apps.stock.views.consultation import JournalStockView, RupturesStockView, SoldesStockView
 
 app_name = "stock"
 
 urlpatterns = [
+    path("stocks/soldes/", SoldesStockView.as_view(), name="stocks-soldes"),
+    path("stocks/ruptures/", RupturesStockView.as_view(), name="stocks-ruptures"),
+    path("stocks/journal/", JournalStockView.as_view(), name="stocks-journal"),
     path("stocks/etat/", StockEtatView.as_view(), name="stocks-etat"),
     path("stocks/articles/", ArticleCreateView.as_view(), name="stocks-articles-creer"),
     path("stocks/articles/<uuid:pk>/", ArticleDetailView.as_view(), name="stocks-articles-detail"),

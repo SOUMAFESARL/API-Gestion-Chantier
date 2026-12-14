@@ -67,17 +67,77 @@ def _url_logo(entreprise, request) -> str | None:
     return request.build_absolute_uri(url) if request is not None else url
 
 
+def _placement_de(
+    placements: dict | None,
+    cle: str,
+    defaut_h: str,
+    defaut_v: str,
+) -> dict[str, str]:
+    brut = (placements or {}).get(cle) if isinstance(placements, dict) else None
+    if isinstance(brut, dict):
+        return {
+            "h": brut.get("h") or defaut_h,
+            "v": brut.get("v") or defaut_v,
+        }
+    return {"h": defaut_h, "v": defaut_v}
+
+
+def _elements(
+    codes: list[str],
+    valeurs: dict[str, str],
+    texte_libre: str,
+    placements: dict | None,
+    defaut_h: str,
+    defaut_v: str,
+) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for code in codes:
+        texte = valeurs.get(code, "")
+        if texte:
+            pos = _placement_de(placements, code, defaut_h, defaut_v)
+            items.append({"code": code, "texte": texte, "h": pos["h"], "v": pos["v"]})
+    libre = " ".join((texte_libre or "").split())
+    if libre:
+        pos = _placement_de(placements, "texte_libre", defaut_h, defaut_v)
+        items.append({"code": "texte_libre", "texte": libre, "h": pos["h"], "v": pos["v"]})
+    return items
+
+
 def resoudre_documents(
     parametres: ParametresDocuments, entreprise, request=None
 ) -> dict:
-    """`{entete: {logo_url, lignes}, pied: {lignes}}` pour le réglage donné."""
+    """`{entete: {logo_url, logo_placement, lignes, elements}, pied: {lignes, elements}}`."""
     valeurs = valeurs_mentions(entreprise)
+    entete_h = getattr(parametres, "entete_alignement", "GAUCHE") or "GAUCHE"
+    entete_v = getattr(parametres, "entete_position_logo", "HAUT") or "HAUT"
+    pied_h = getattr(parametres, "pied_alignement", "GAUCHE") or "GAUCHE"
+    pied_v = getattr(parametres, "pied_position", "BAS") or "BAS"
+    entete_placements = getattr(parametres, "entete_placements", None)
+    pied_placements = getattr(parametres, "pied_placements", None)
+
     return {
         "entete": {
             "logo_url": _url_logo(entreprise, request) if parametres.entete_afficher_logo else None,
+            "logo_placement": _placement_de(entete_placements, "logo", entete_h, entete_v),
             "lignes": _lignes(parametres.entete_mentions, valeurs, parametres.entete_texte_libre),
+            "elements": _elements(
+                parametres.entete_mentions,
+                valeurs,
+                parametres.entete_texte_libre,
+                entete_placements,
+                entete_h,
+                "HAUT",
+            ),
         },
         "pied": {
             "lignes": _lignes(parametres.pied_mentions, valeurs, parametres.pied_texte_libre),
+            "elements": _elements(
+                parametres.pied_mentions,
+                valeurs,
+                parametres.pied_texte_libre,
+                pied_placements,
+                pied_h,
+                pied_v,
+            ),
         },
     }

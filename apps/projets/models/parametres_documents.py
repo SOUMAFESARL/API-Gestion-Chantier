@@ -112,6 +112,18 @@ class ParametresDocuments(ModeleEntreprise):
         choices=POSITIONS_VERTICALES_DOCUMENT,
         default="BAS",
     )
+    entete_placements = models.JSONField(
+        _("placements par élément de l'en-tête"),
+        default=dict,
+        blank=True,
+        help_text=_("Dictionnaire {code: {'h': 'GAUCHE|CENTRE|DROITE', 'v': 'HAUT|BAS'}}."),
+    )
+    pied_placements = models.JSONField(
+        _("placements par élément du pied de page"),
+        default=dict,
+        blank=True,
+        help_text=_("Dictionnaire {code: {'h': 'GAUCHE|CENTRE|DROITE', 'v': 'HAUT|BAS'}}."),
+    )
 
     class Meta:
         db_table = "parametres_documents"

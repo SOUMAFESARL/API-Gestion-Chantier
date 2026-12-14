@@ -17,6 +17,7 @@ from django.core.files.storage import default_storage
 from django.utils import timezone
 from PIL import Image, ImageOps
 from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
@@ -856,11 +857,27 @@ def _entete_document(
     )
 
     # Bande haute pure : uniquement l'identité configurée pour l'entreprise (aucun titre dedans).
-    gauche_elements: list[Any] = []
+    alignement = getattr(parametres, "entete_alignement", "GAUCHE") or "GAUCHE"
+    position_logo = getattr(parametres, "entete_position_logo", "HAUT") or "HAUT"
+    ta_align = {"CENTRE": TA_CENTER, "DROITE": TA_RIGHT}.get(alignement, TA_LEFT)
+    h_align = {"CENTRE": "CENTER", "DROITE": "RIGHT"}.get(alignement, "LEFT")
+    st_nom = (
+        st["etp_nom"]
+        if ta_align == TA_LEFT
+        else ParagraphStyle(f"etp_nom_{alignement}", parent=st["etp_nom"], alignment=ta_align)
+    )
+    st_mention = (
+        st["etp_mention"]
+        if ta_align == TA_LEFT
+        else ParagraphStyle(
+            f"etp_mention_{alignement}", parent=st["etp_mention"], alignment=ta_align
+        )
+    )
+
+    bloc_logo: list[Any] = []
     if logo_img is not None:
-        gauche_elements.append(logo_img)
-        if lignes_entete:
-            gauche_elements.append(Spacer(1, 2.5))
+        logo_img.hAlign = h_align
+        bloc_logo.append(logo_img)
     elif entreprise is not None:
         nom_etp = (
             getattr(entreprise, "nom_commercial", "")
@@ -868,17 +885,29 @@ def _entete_document(
             or getattr(entreprise, "nom", "")
         ).strip()
         if nom_etp:
-            gauche_elements.append(Paragraph(_esc(nom_etp), st["etp_nom"]))
+            bloc_logo.append(Paragraph(_esc(nom_etp), st_nom))
             lignes_entete = [
                 ligne
                 for ligne in lignes_entete
                 if _propre(ligne).casefold() != _propre(nom_etp).casefold()
             ]
-            if lignes_entete:
-                gauche_elements.append(Spacer(1, 2))
+
+    bloc_mentions: list[Any] = []
     if lignes_entete:
         mentions = "<br/>".join(_esc(ligne) for ligne in lignes_entete)
-        gauche_elements.append(Paragraph(mentions, st["etp_mention"]))
+        bloc_mentions.append(Paragraph(mentions, st_mention))
+
+    gauche_elements: list[Any] = []
+    if position_logo == "BAS":
+        gauche_elements.extend(bloc_mentions)
+        if bloc_mentions and bloc_logo:
+            gauche_elements.append(Spacer(1, 2.5))
+        gauche_elements.extend(bloc_logo)
+    else:
+        gauche_elements.extend(bloc_logo)
+        if bloc_logo and bloc_mentions:
+            gauche_elements.append(Spacer(1, 2.5))
+        gauche_elements.extend(bloc_mentions)
 
     # Bloc titre sous l'en-tête : intitulé du document en plus gros caractère puis objet & badges.
     chantier = doc_data["chantier"]
@@ -2377,7 +2406,12 @@ def _preparer_lignes_pied(pied_lignes: list[str]) -> list[str]:
     return lignes
 
 
-def _fabrique_canvas(lignes_pied_wrap: list[str], marge_bas: float):
+def _fabrique_canvas(
+    lignes_pied_wrap: list[str],
+    marge_bas: float,
+    pied_alignement: str = "GAUCHE",
+    pied_position: str = "BAS",
+):
     class _CanvasJournal(canvas.Canvas):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -2397,18 +2431,42 @@ def _fabrique_canvas(lignes_pied_wrap: list[str], marge_bas: float):
 
         def _dessiner_pied(self, page: int, total: int):
             self.saveState()
-            y_filet = marge_bas - 1.5 * mm
-            self.setStrokeColor(C_N200)
-            self.setLineWidth(0.5)
-            self.line(_MARGE_H, y_filet, A4[0] - _MARGE_H, y_filet)
-
             self.setFont("Helvetica", 7)
             self.setFillColor(C_N500)
-            y_depart = y_filet - 4 * mm
-            for idx, ligne in enumerate(lignes_pied_wrap):
-                self.drawString(_MARGE_H, y_depart - idx * 9, ligne)
+            self.setStrokeColor(C_N200)
+            self.setLineWidth(0.5)
 
-            self.drawRightString(A4[0] - _MARGE_H, y_depart, _propre(f"Page {page}/{total}"))
+            page_txt = _propre(f"Page {page}/{total}")
+            if pied_position == "HAUT" and lignes_pied_wrap:
+                y_mentions = marge_bas - 2.5 * mm
+                y_filet = y_mentions - max(1, len(lignes_pied_wrap)) * 9 + 2 * mm
+                y_page = y_filet - 4 * mm
+                self.line(_MARGE_H, y_filet, A4[0] - _MARGE_H, y_filet)
+                for idx, ligne in enumerate(lignes_pied_wrap):
+                    y_l = y_mentions - idx * 9
+                    if pied_alignement == "CENTRE":
+                        self.drawCentredString(A4[0] / 2, y_l, ligne)
+                    elif pied_alignement == "DROITE":
+                        self.drawRightString(A4[0] - _MARGE_H, y_l, ligne)
+                    else:
+                        self.drawString(_MARGE_H, y_l, ligne)
+                self.drawRightString(A4[0] - _MARGE_H, y_page, page_txt)
+            else:
+                y_filet = marge_bas - 1.5 * mm
+                self.line(_MARGE_H, y_filet, A4[0] - _MARGE_H, y_filet)
+                y_depart = y_filet - 4 * mm
+                for idx, ligne in enumerate(lignes_pied_wrap):
+                    y_l = y_depart - idx * 9
+                    if pied_alignement == "CENTRE":
+                        self.drawCentredString(A4[0] / 2, y_l, ligne)
+                    elif pied_alignement == "DROITE":
+                        self.drawRightString(A4[0] - _MARGE_H, y_l, ligne)
+                    else:
+                        self.drawString(_MARGE_H, y_l, ligne)
+                if pied_alignement == "DROITE" and lignes_pied_wrap:
+                    self.drawString(_MARGE_H, y_depart, page_txt)
+                else:
+                    self.drawRightString(A4[0] - _MARGE_H, y_depart, page_txt)
             self.restoreState()
 
     return _CanvasJournal
@@ -2432,10 +2490,13 @@ def generer_pdf_journal_chantier(rapport, journal=None) -> bytes:
         or entreprise_courante()
     )
     palette = _palette_primaire(getattr(entreprise, "couleur_primaire", None))
-    resolu = svc_docs.resoudre_documents(ParametresDocuments.courant(entreprise), entreprise)
+    parametres_docs = ParametresDocuments.courant(entreprise)
+    resolu = svc_docs.resoudre_documents(parametres_docs, entreprise)
     pied_lignes = resolu.get("pied", {}).get("lignes") or []
     lignes_pied_wrap = _preparer_lignes_pied(pied_lignes)
     marge_bas = _MARGE_BAS + max(0, len(lignes_pied_wrap) - 1) * 9
+    pied_alignement = getattr(parametres_docs, "pied_alignement", "GAUCHE") or "GAUCHE"
+    pied_position = getattr(parametres_docs, "pied_position", "BAS") or "BAS"
 
     st = _styles(palette)
     buf = BytesIO()
@@ -2525,5 +2586,13 @@ def generer_pdf_journal_chantier(rapport, journal=None) -> bytes:
         _section_circuit(doc_data, st, palette),
     )
 
-    doc.build(story, canvasmaker=_fabrique_canvas(lignes_pied_wrap, marge_bas))
+    doc.build(
+        story,
+        canvasmaker=_fabrique_canvas(
+            lignes_pied_wrap,
+            marge_bas,
+            pied_alignement=pied_alignement,
+            pied_position=pied_position,
+        ),
+    )
     return buf.getvalue()

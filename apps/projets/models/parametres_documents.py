@@ -16,7 +16,23 @@ from django.utils.translation import gettext_lazy as _
 
 from apps.core.models import ModeleEntreprise
 
-__all__ = ["CODES_MENTIONS", "ParametresDocuments"]
+__all__ = [
+    "ALIGNEMENTS_DOCUMENT",
+    "CODES_MENTIONS",
+    "POSITIONS_VERTICALES_DOCUMENT",
+    "ParametresDocuments",
+]
+
+ALIGNEMENTS_DOCUMENT = (
+    ("GAUCHE", _("À gauche")),
+    ("CENTRE", _("Centré")),
+    ("DROITE", _("À droite")),
+)
+
+POSITIONS_VERTICALES_DOCUMENT = (
+    ("HAUT", _("En haut")),
+    ("BAS", _("En bas")),
+)
 
 # Codes de mentions admis dans l'en-tête et dans le pied, dans l'ordre où
 # l'écran de réglage les propose. La liste stockée est ordonnée : l'ordre choisi
@@ -71,6 +87,30 @@ class ParametresDocuments(ModeleEntreprise):
         blank=True,
         default="",
         help_text=_("Par exemple le capital social ou des mentions légales."),
+    )
+    entete_alignement = models.CharField(
+        _("alignement de l'en-tête"),
+        max_length=10,
+        choices=ALIGNEMENTS_DOCUMENT,
+        default="GAUCHE",
+    )
+    entete_position_logo = models.CharField(
+        _("position verticale du logo"),
+        max_length=10,
+        choices=POSITIONS_VERTICALES_DOCUMENT,
+        default="HAUT",
+    )
+    pied_alignement = models.CharField(
+        _("alignement du pied de page"),
+        max_length=10,
+        choices=ALIGNEMENTS_DOCUMENT,
+        default="GAUCHE",
+    )
+    pied_position = models.CharField(
+        _("position verticale du pied de page"),
+        max_length=10,
+        choices=POSITIONS_VERTICALES_DOCUMENT,
+        default="BAS",
     )
 
     class Meta:

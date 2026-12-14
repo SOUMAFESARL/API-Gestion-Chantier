@@ -51,8 +51,12 @@ class ParametresDocumentsSerializer(serializers.ModelSerializer):
             "entete_afficher_logo",
             "entete_mentions",
             "entete_texte_libre",
+            "entete_alignement",
+            "entete_position_logo",
             "pied_mentions",
             "pied_texte_libre",
+            "pied_alignement",
+            "pied_position",
         ]
 
 

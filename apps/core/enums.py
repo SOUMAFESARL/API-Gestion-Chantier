@@ -340,7 +340,7 @@ MODULES_DETAILS = {
     ModuleChoix.STOCK: {
         "description": (
             "Demandes d'approvisionnement, bons de commande, réceptions terrain (BRV), "
-            "gestion du stock et inventaires."
+            "gestion du stock, inventaires et parc d'engins & matériel."
         ),
         "ordre": 6,
         "icone": "boxes",

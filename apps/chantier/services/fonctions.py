@@ -34,6 +34,7 @@ from apps.core.droits import est_dg, permissions_du_role, permissions_effectives
 
 __all__ = [
     "APPROUVER",
+    "ARBITRER_CONFLITS",
     "REDIGER",
     "SYNTHESE_APPROUVER",
     "SYNTHESE_REDIGER",
@@ -54,6 +55,7 @@ __all__ = [
 REDIGER = "chantier.rediger"
 VALIDER = "chantier.valider"
 APPROUVER = "chantier.approuver"
+ARBITRER_CONFLITS = "chantier.arbitrer_conflits_equipes"
 SYNTHESE_REDIGER = "chantier.synthese_rediger"
 SYNTHESE_APPROUVER = "chantier.synthese_approuver"
 
@@ -61,6 +63,7 @@ LIBELLES = {
     REDIGER: "rédiger le journal",
     VALIDER: "valider un rapport",
     APPROUVER: "approuver un rapport",
+    ARBITRER_CONFLITS: "arbitrer un conflit de pointage d'équipe",
     SYNTHESE_REDIGER: "rédiger la synthèse",
     SYNTHESE_APPROUVER: "approuver la synthèse",
 }

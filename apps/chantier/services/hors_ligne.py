@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -52,6 +53,7 @@ def _choix(classe, champ) -> list[str]:
 def listes() -> dict:
     """Les listes fermées du formulaire, en codes ; les libellés sont ceux de l'écran."""
     return {
+        "postes": list(contrats.POSTES),
         "meteo": _choix(contrats.MeteoSerializer, "matin"),
         "conditions": _choix(contrats.MeteoSerializer, "conditions"),
         "motifs_arret": _choix(contrats.ArretSerializer, "motif"),
@@ -82,27 +84,33 @@ def limites() -> dict:
     }
 
 
-def paquet_hors_ligne(projet, jour: date, utilisateur, journaux) -> dict:
+def paquet_hors_ligne(projet, jour: date, utilisateur, journaux, *, poste: str = "JOURNEE") -> dict:
     """Ce que le téléphone emporte : la journée `jour` et le lendemain."""
     from apps.chantier.selectors.journal import preparation
 
     jours = []
     for jour_paquet in (jour, jour + timedelta(days=1)):
-        journal = journaux.filter(rapport__date_rapport=jour_paquet).first()
+        journal = journaux.filter(rapport__date_rapport=jour_paquet, rapport__poste=poste).first()
         precedent = (
-            journaux.filter(rapport__date_rapport__lt=jour_paquet)
-            .order_by("-rapport__date_rapport")
+            journaux.filter(
+                Q(rapport__date_rapport__lt=jour_paquet)
+                | Q(rapport__date_rapport=jour_paquet)
+            )
+            .exclude(rapport__date_rapport=jour_paquet, rapport__poste=poste)
+            .order_by("-rapport__date_rapport", "-rapport__soumis_le")
             .first()
         )
         jours.append(
             {
                 "date": jour_paquet.isoformat(),
+                "poste": poste,
                 **preparation(
                     projet,
                     jour_paquet,
                     journal=journal,
                     precedent=precedent,
                     utilisateur=utilisateur,
+                    poste=poste,
                 ),
             }
         )
@@ -216,12 +224,14 @@ def synchroniser(*, projet, utilisateur, saisie: dict, soumettre: bool = False) 
     """La copie du téléphone, au retour du réseau. `saisie` est déjà validée par le contrat."""
     saisie = json.loads(json.dumps(saisie))
     jour = date.fromisoformat(saisie["date"])
+    poste = saisie.get("poste") or "JOURNEE"
     journal = (
         JournalChantier.objects.select_related("rapport")
         .filter(
             rapport__projet=projet,
             rapport__auteur=utilisateur,
             rapport__date_rapport=jour,
+            rapport__poste=poste,
             rapport__supprime_le__isnull=True,
         )
         .first()

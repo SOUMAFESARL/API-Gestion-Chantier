@@ -17,6 +17,7 @@ from apps.chantier.views.journal import (
     JournalSoumettreView,
     JournalSynchroniserView,
     JournalValiderView,
+    JournalVerificationConflitsView,
     JournalView,
 )
 from apps.chantier.views.synthese import (
@@ -47,6 +48,11 @@ urlpatterns = [
     path("rapports/preparation/", JournalPreparationView.as_view(), name="preparation"),
     path("rapports/hors-ligne/", JournalHorsLigneView.as_view(), name="hors-ligne"),
     path("rapports/synchroniser/", JournalSynchroniserView.as_view(), name="synchroniser"),
+    path(
+        "rapports/verifier-conflits/",
+        JournalVerificationConflitsView.as_view(),
+        name="verifier-conflits",
+    ),
     path("rapports/<uuid:pk>/", JournalRapportDetailView.as_view(), name="detail"),
     path("rapports/<uuid:pk>/pdf/", JournalRapportPdfView.as_view(), name="pdf"),
     path("rapports/<uuid:pk>/draft/", JournalDraftView.as_view(), name="draft"),

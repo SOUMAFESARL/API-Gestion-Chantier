@@ -17,7 +17,7 @@ from django.core.files.storage import default_storage
 from django.utils import timezone
 from PIL import Image, ImageOps
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
@@ -282,6 +282,13 @@ _ROLES_CIRCUIT = {
     "REDACTION": "Rédaction",
     "VALIDATION": "Validation",
     "APPROBATION": "Approbation",
+}
+
+_POSTES = {
+    "JOURNEE": "Journée standard",
+    "MATIN": "Poste Matin",
+    "SOIR": "Poste Soir",
+    "NUIT": "Poste Nuit",
 }
 
 _METEOS = {
@@ -1074,6 +1081,9 @@ def _grille_identification(
     h_deb = doc_data.get("heure_debut") or ""
     h_fin = doc_data.get("heure_fin") or ""
     horaires = f"{h_deb} — {h_fin}" if h_deb and h_fin else "—"
+    poste_code = doc_data.get("poste") or "JOURNEE"
+    if poste_code != "JOURNEE":
+        horaires = f"{horaires} ({_POSTES.get(poste_code, poste_code)})"
     statut_code = doc_data.get("statut") or "NON_SOUMIS"
     statut_lib, statut_ton = _SITUATIONS.get(statut_code, ("Non soumis", "neutre"))
 
@@ -1314,13 +1324,30 @@ def _section_meteo(
     doc_data: dict[str, Any], st: dict[str, ParagraphStyle], palette: dict[str, Any]
 ) -> list[Any]:
     meteo = doc_data.get("meteo") or {}
+    poste = doc_data.get("poste") or "JOURNEE"
     matin = _METEOS.get(meteo.get("matin", ""), meteo.get("matin") or "—")
     aprem = _METEOS.get(meteo.get("apres_midi", ""), meteo.get("apres_midi") or "—")
+    nuit = _METEOS.get(meteo.get("nuit", ""), meteo.get("nuit") or "—")
     cond_code = meteo.get("conditions") or ""
     cond_lib, cond_ton = _CONDITIONS.get(cond_code, (cond_code or "—", "neutre"))
 
     gap = 6
-    largeur = (_LARGEUR_UTILE - 2 * gap) / 3
+    cartes_specs = (
+        [("Nuit", Paragraph(_esc(nuit), st["td_bold"]))]
+        if poste == "NUIT" or meteo.get("nuit")
+        else [
+            ("Matin", Paragraph(_esc(matin), st["td_bold"])),
+            ("Après-midi", Paragraph(_esc(aprem), st["td_bold"])),
+        ]
+    )
+    cond_val = (
+        _pill(cond_lib, cond_ton, st, palette=palette)
+        if cond_code
+        else Paragraph("—", st["td_bold"])
+    )
+    cartes_specs.append(("Conditions de travail", cond_val))
+    nb = len(cartes_specs)
+    largeur = (_LARGEUR_UTILE - (nb - 1) * gap) / nb
 
     def _carte_meteo(libelle: str, valeur: Paragraph, ton: str = "neutre") -> Table:
         teinter = ton in ("avertissement", "danger")
@@ -1346,23 +1373,17 @@ def _section_meteo(
         )
         return carte
 
-    cond_val = (
-        _pill(cond_lib, cond_ton, st, palette=palette)
-        if cond_code
-        else Paragraph("—", st["td_bold"])
-    )
-    tbl = Table(
-        [
-            [
-                _carte_meteo("Matin", Paragraph(_esc(matin), st["td_bold"])),
-                "",
-                _carte_meteo("Après-midi", Paragraph(_esc(aprem), st["td_bold"])),
-                "",
-                _carte_meteo("Conditions de travail", cond_val, ton=cond_ton),
-            ]
-        ],
-        colWidths=[largeur, gap, largeur, gap, largeur],
-    )
+    ligne_tbl: list[Any] = []
+    widths: list[float] = []
+    for idx, (lib, val_p) in enumerate(cartes_specs):
+        if idx > 0:
+            ligne_tbl.append("")
+            widths.append(gap)
+        ton_c = cond_ton if lib == "Conditions de travail" else "neutre"
+        ligne_tbl.append(_carte_meteo(lib, val_p, ton=ton_c))
+        widths.append(largeur)
+
+    tbl = Table([ligne_tbl], colWidths=widths)
     tbl.setStyle(
         TableStyle(
             [
@@ -1388,6 +1409,9 @@ def _appreciation_presence(taux: int) -> str:
 def _section_equipes(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) -> list[Any]:
     equipes = doc_data.get("equipes") or []
     effectifs = doc_data.get("effectifs") or []
+    journaliers = doc_data.get("journaliers") or {}
+    a_journaliers = bool(journaliers.get("actifs")) or journaliers.get("nombre") is not None
+    arbitrage = doc_data.get("arbitrage_conflit") or {}
     story: list[Any] = []
 
     if equipes:
@@ -1426,18 +1450,27 @@ def _section_equipes(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
                 if eq.get("membres") is not None
                 else len(presents) + len(absents)
             )
+            nb_manawas = eq.get("nombre_manawas")
+            a_manawas = bool(eq.get("manawas_presents")) or nb_manawas is not None
             tot_prevus += int(membres)
-            tot_presents += len(presents)
+            tot_presents += len(presents) + (int(nb_manawas) if nb_manawas else 0)
             tot_absents += len(absents)
             if eq.get("heures") is not None:
-                tot_heures += len(presents) * float(eq["heures"])
+                tot_heures += (len(presents) + (int(nb_manawas) if nb_manawas else 0)) * float(
+                    eq["heures"]
+                )
 
             qual = eq.get("qualite") or ""
             qual_lib, qual_ton = _QUALITES_EQUIPE.get(qual, ("—", "neutre"))
             qual_cell = _pill(qual_lib, qual_ton, st) if qual else Paragraph("—", st["td_muted"])
 
+            suffixe_m = (
+                f" (+{nb_manawas} journ.)"
+                if nb_manawas
+                else (" (+ journaliers)" if a_manawas else "")
+            )
             pres_cell: list[Any] = [
-                Paragraph(f"{len(presents)}/{membres}", st["td_num_bold"]),
+                Paragraph(f"{len(presents)}/{membres}{_esc(suffixe_m)}", st["td_num_bold"]),
             ]
             if presents:
                 pres_cell.append(
@@ -1491,6 +1524,66 @@ def _section_equipes(doc_data: dict[str, Any], st: dict[str, ParagraphStyle]) ->
             ]
         )
         story.append(_tableau_bordure(entetes, lignes, largeurs, has_footer=True))
+
+    if a_journaliers:
+        nb_j = journaliers.get("nombre")
+        eff_txt = f"{nb_j} journalier(s)" if nb_j else "Journaliers présents (effectif libre)"
+        h_j = (
+            f"{_fmt_nombre(journaliers.get('heures'), decimales=1)} h"
+            if journaliers.get("heures") is not None
+            else "—"
+        )
+        spec_j = (journaliers.get("corps_etat") or "").strip() or "—"
+        obs_j = (journaliers.get("observation") or "").strip() or "—"
+        if story:
+            story.append(Spacer(1, 4))
+        story.append(
+            _tableau_bordure(
+                [
+                    Paragraph("Bloc Journaliers", st["th"]),
+                    Paragraph("Spécialité", st["th"]),
+                    Paragraph("Heures", st["th_num"]),
+                    Paragraph("Observation", st["th"]),
+                ],
+                [
+                    [
+                        Paragraph(_esc(eff_txt), st["td_bold"]),
+                        Paragraph(_esc(spec_j), st["td"]),
+                        Paragraph(_esc(h_j), st["td_num"]),
+                        Paragraph(_esc(obs_j), st["td_muted"]),
+                    ]
+                ],
+                [
+                    _LARGEUR_UTILE * 0.30,
+                    _LARGEUR_UTILE * 0.22,
+                    _LARGEUR_UTILE * 0.14,
+                    _LARGEUR_UTILE * 0.34,
+                ],
+            )
+        )
+
+    if arbitrage.get("requis") or doc_data.get("motif_conflit_equipes"):
+        motif_redac = (
+            arbitrage.get("motif_redacteur") or doc_data.get("motif_conflit_equipes") or ""
+        )
+        texte_arb = f"Motif rédacteur : {motif_redac}"
+        if arbitrage.get("acquitte"):
+            texte_arb += (
+                f" — Arbitrage ({arbitrage.get('par_nom') or 'Valideur'}) : "
+                f"{arbitrage.get('motif') or ''}"
+            )
+        else:
+            texte_arb += " — Arbitrage en attente"
+        story.append(Spacer(1, 4))
+        story.append(
+            _tableau_bordure(
+                [Paragraph("Conflit de pointage d'équipes & arbitrage", st["th"])],
+                [[Paragraph(_esc(texte_arb), st["td"])]],
+                [_LARGEUR_UTILE],
+            )
+        )
+
+    if story:
         return story
 
     if effectifs:
@@ -2128,13 +2221,24 @@ def _section_note(
     doc_data: dict[str, Any], st: dict[str, ParagraphStyle], palette: dict[str, Any]
 ) -> list[Any]:
     note = (doc_data.get("note_redacteur") or "").strip()
+    passation = (doc_data.get("passation_sortante") or "").strip()
     auteur = doc_data["chantier"].get("redacteur_nom") or "—"
     quand = _fmt_horodatage(doc_data.get("soumis_le") or doc_data.get("enregistre_le"))
+    lignes_tbl: list[list[Any]] = [
+        [Paragraph(_esc(f"{auteur} · {quand}"), st["note_auteur"])],
+        [Paragraph(_esc(note or "Aucune note."), st["note_quote"])],
+    ]
+    if passation:
+        lignes_tbl.append(
+            [
+                Paragraph(
+                    _esc(f"Passation pour le poste suivant : {passation}"),
+                    st["note_quote"],
+                )
+            ]
+        )
     tbl = Table(
-        [
-            [Paragraph(_esc(f"{auteur} · {quand}"), st["note_auteur"])],
-            [Paragraph(_esc(note or "Aucune note."), st["note_quote"])],
-        ],
+        lignes_tbl,
         colWidths=[_LARGEUR_UTILE],
     )
     tbl.setStyle(
@@ -2197,7 +2301,8 @@ def _section_circuit(
             [Paragraph(_esc(date_txt), st["sig_meta"])],
         ]
         if etape.get("commentaire"):
-            lignes.append([Paragraph(_esc(etape["commentaire"]), st_rejet)])
+            style_comm = st_rejet if etat_code == "REJETE" else st["sig_meta"]
+            lignes.append([Paragraph(_esc(etape["commentaire"]), style_comm)])
 
         signataires = etape.get("signataires") or []
         if len(signataires) > 1:

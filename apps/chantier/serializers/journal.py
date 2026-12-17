@@ -25,7 +25,11 @@ def nombre(max_value=10**11):
     )
 
 
-METEOS = ["ENSOLEILLE", "NUAGEUX", "PLUVIEUX", "ORAGEUX", "BRUMEUX"]
+_champ_nombre = nombre
+
+
+POSTES = ["JOURNEE", "MATIN", "SOIR", "NUIT"]
+METEOS = ["ENSOLEILLE", "DEGAGE", "NUAGEUX", "PLUVIEUX", "ORAGEUX", "BRUMEUX"]
 CONDITIONS_METEO = ["FAVORABLES", "DIFFICILES", "ARRET"]
 MOTIFS_ARRET = [
     "INTEMPERIES",
@@ -74,6 +78,7 @@ TAILLE_MAX_RAPPORT_OCTETS = 36 * 1024 * 1024
 class MeteoSerializer(StrictSerializer):
     matin = s.ChoiceField(choices=METEOS, allow_blank=True, required=False, default="")
     apres_midi = s.ChoiceField(choices=METEOS, allow_blank=True, required=False, default="")
+    nuit = s.ChoiceField(choices=METEOS, allow_blank=True, required=False, default="")
     conditions = s.ChoiceField(
         choices=CONDITIONS_METEO, allow_blank=True, required=False, default=""
     )
@@ -84,8 +89,25 @@ class ArretSerializer(StrictSerializer):
     precision = texte()
 
 
+class JournalierBlocSerializer(StrictSerializer):
+    """Bloc dédié aux travailleurs journaliers (Manawas) hors équipes nominatives."""
+
+    actifs = s.BooleanField(required=False, default=False)
+    heures = _champ_nombre(24)
+    nombre = s.IntegerField(
+        required=False, allow_null=True, default=None, min_value=1, max_value=10_000
+    )
+    corps_etat = texte(300)
+    observation = texte(1000)
+
+    def validate(self, attrs):
+        if attrs.get("nombre") is not None:
+            attrs["actifs"] = True
+        return attrs
+
+
 class EquipeJourSerializer(StrictSerializer):
-    """Pointage nominatif des présents d'une équipe (interne, sous-traitant ou tâcheron)."""
+    """Pointage nominatif des présents d'une équipe + renfort éventuel en journaliers."""
 
     equipe_id = s.UUIDField()
     presents = s.ListField(child=s.UUIDField(), required=False, default=list, max_length=500)
@@ -95,6 +117,10 @@ class EquipeJourSerializer(StrictSerializer):
         choices=["CONFORME", "NON_CONFORME"], allow_blank=True, required=False, default=""
     )
     observation = texte()
+    manawas_presents = s.BooleanField(required=False, default=False)
+    nombre_manawas = s.IntegerField(
+        required=False, allow_null=True, default=None, min_value=1, max_value=10_000
+    )
 
     def validate(self, attrs):
         presents, retards = attrs.get("presents", []), attrs.get("retards", [])
@@ -102,6 +128,8 @@ class EquipeJourSerializer(StrictSerializer):
             raise s.ValidationError("Une personne n'est cochée qu'une fois.")
         if not set(retards) <= set(presents):
             raise s.ValidationError({"retards": "Une personne en retard est aussi présente."})
+        if attrs.get("nombre_manawas") is not None:
+            attrs["manawas_presents"] = True
         return attrs
 
 
@@ -116,6 +144,7 @@ class ActiviteSerializer(StrictSerializer):
 
     activite_id = s.UUIDField()
     equipe_ids = s.ListField(child=s.UUIDField(), required=False, default=list, max_length=50)
+    journaliers_affectes = s.BooleanField(required=False, default=False)
     quantite_jour = nombre()
     pourcentage_jour = nombre(100)
     jalon_atteint = s.BooleanField(required=False, default=False)
@@ -240,11 +269,14 @@ class PrevisionSerializer(StrictSerializer):
 class SaisieJournalSerializer(StrictSerializer):
     projet_id = s.UUIDField()
     date = s.DateField()
+    poste = s.ChoiceField(choices=POSTES, required=False, default="JOURNEE")
     heure_debut = texte(5)
     heure_fin = texte(5)
     arret = ArretSerializer(required=False, allow_null=True, default=None)
     meteo = MeteoSerializer(required=False, default=dict)
     equipes = EquipeJourSerializer(many=True, required=False, default=list, max_length=100)
+    journaliers = JournalierBlocSerializer(required=False, default=dict)
+    motif_conflit_equipes = texte(2000)
     lots_travailles = PointLotSerializer(many=True, required=False, default=list, max_length=100)
     activites = ActiviteSerializer(many=True, required=False, default=list, max_length=300)
     materiaux = MateriauSerializer(many=True, required=False, default=list, max_length=200)
@@ -258,6 +290,7 @@ class SaisieJournalSerializer(StrictSerializer):
         many=True, required=False, default=list, max_length=PIECES_JOINTES_MAX
     )
     previsions = PrevisionSerializer(many=True, required=False, default=list, max_length=100)
+    passation_sortante = texte(5000)
     note_redacteur = texte(10000)
 
 
@@ -271,6 +304,7 @@ class SynchronisationJournalSerializer(StrictSerializer):
 class FiltresJournalSerializer(StrictSerializer):
     projet = s.UUIDField(required=False)
     date = s.DateField(required=False)
+    poste = s.ChoiceField(choices=POSTES, required=False)
     date_debut = s.DateField(required=False)
     date_fin = s.DateField(required=False)
     auteur = s.CharField(required=False)
@@ -306,6 +340,15 @@ class FiltresJournalSerializer(StrictSerializer):
 
 class SignatureJournalSerializer(StrictSerializer):
     commentaire = texte(5000)
+    arbitrage_conflit = texte(2000)
+
+
+class VerificationConflitsSerializer(StrictSerializer):
+    projet_id = s.UUIDField()
+    date = s.DateField()
+    poste = s.ChoiceField(choices=POSTES, required=False, default="JOURNEE")
+    rapport_id = s.UUIDField(required=False, allow_null=True, default=None)
+    equipes = EquipeJourSerializer(many=True, required=False, default=list, max_length=100)
 
 
 class RejetJournalSerializer(StrictSerializer):
@@ -314,5 +357,7 @@ class RejetJournalSerializer(StrictSerializer):
 
 class AlerteJournalSerializer(StrictSerializer):
     cle = s.CharField(max_length=100)
-    type = s.ChoiceField(choices=["BLOCAGE_BLOQUANT", "INCIDENT_GRAVE", "EQUIPEMENT_PANNE"])
+    type = s.ChoiceField(
+        choices=["BLOCAGE_BLOQUANT", "INCIDENT_GRAVE", "EQUIPEMENT_PANNE", "CONFLIT_EQUIPE"]
+    )
     description = s.CharField(min_length=1, max_length=5000)

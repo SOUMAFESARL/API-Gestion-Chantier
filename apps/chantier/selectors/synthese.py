@@ -164,11 +164,22 @@ def _effectifs(documents):
             for cat in charge["effectifs"]:
                 categories_historiques.setdefault(cat["categorie"], []).append(cat)
 
+    journaliers_docs = [
+        charge["journaliers"]
+        for charge in documents
+        if (charge.get("journaliers") or {}).get("actifs")
+        or (charge.get("journaliers") or {}).get("nombre")
+    ]
+
     resultat = [
         {
             "categorie": nom_eq,
             "prevu_par_jour": max(eq["membres"] or 0 for eq in lignes),
-            "presence_moyenne": arrondi(sum(len(eq["presents"]) for eq in lignes) / len(lignes), 1),
+            "presence_moyenne": arrondi(
+                sum(len(eq["presents"]) + (eq.get("nombre_manawas") or 0) for eq in lignes)
+                / len(lignes),
+                1,
+            ),
             "heures": arrondi(sum(eq.get("heures") or 0 for eq in lignes)),
             "absences": sum(len(eq.get("absents") or []) for eq in lignes),
             "observation": next(
@@ -177,6 +188,30 @@ def _effectifs(documents):
         }
         for nom_eq, lignes in groupes_equipes.items()
     ]
+
+    if journaliers_docs:
+        avec_nb = [j for j in journaliers_docs if j.get("nombre")]
+        resultat.append(
+            {
+                "categorie": "Journaliers / Manawas",
+                "prevu_par_jour": max((j["nombre"] for j in avec_nb), default=0),
+                "presence_moyenne": (
+                    arrondi(sum(j["nombre"] for j in avec_nb) / len(avec_nb), 1)
+                    if avec_nb
+                    else 0
+                ),
+                "heures": arrondi(sum(j.get("heures") or 0 for j in journaliers_docs)),
+                "absences": 0,
+                "observation": next(
+                    (
+                        j.get("corps_etat") or j.get("observation")
+                        for j in journaliers_docs
+                        if j.get("corps_etat") or j.get("observation")
+                    ),
+                    None,
+                ),
+            }
+        )
 
     for categorie, lignes in categories_historiques.items():
         resultat.append(
@@ -256,7 +291,7 @@ def calculer(request, projet, type_, debut: date, fin: date) -> dict:
             )
             if ligne["chantier"]["projet_id"] == str(projet.id)
         ),
-        key=lambda ligne: ligne["date"],
+        key=lambda ligne: (ligne["date"], ligne.get("poste") or "JOURNEE"),
     )
     remises = [ligne for ligne in lignes if ligne["statut"] in REMIS]
     validees = [ligne for ligne in lignes if ligne["statut"] in CONSOLIDABLES]

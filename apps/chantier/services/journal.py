@@ -29,12 +29,14 @@ from apps.chantier.services import signatures
 from apps.chantier.services.blocage import creer_blocage, modifier_blocage
 from apps.chantier.services.equipes_journal import (
     controler_equipes,
+    detecter_conflits_equipes,
     effectif_present,
     equipes_du_journal,
     exiger_equipes,
 )
 from apps.chantier.services.fonctions import (
     APPROUVER,
+    ARBITRER_CONFLITS,
     REDIGER,
     VALIDER,
     affectations_actives,
@@ -303,6 +305,7 @@ def migrer_saisie_ancienne(existante: Mapping | None) -> dict:
         d["meteo"] = {
             "matin": meteo.get("matin") or "",
             "apres_midi": meteo.get("apres_midi") or "",
+            "nuit": meteo.get("nuit") or "",
             "conditions": meteo.get("conditions") or "",
         }
 
@@ -342,6 +345,7 @@ def migrer_saisie_ancienne(existante: Mapping | None) -> dict:
     for a in activites_actuelles:
         a.pop("avancement_estime", None)
         a.setdefault("equipe_ids", [])
+        a.setdefault("journaliers_affectes", False)
         a.setdefault("pourcentage_jour", None)
         a.setdefault("jalon_atteint", False)
         a.setdefault("localisation", "")
@@ -478,14 +482,25 @@ def migrer_saisie_ancienne(existante: Mapping | None) -> dict:
             pieces.append(dict(pj))
     d["pieces_jointes"] = pieces
 
+    d.setdefault("poste", "JOURNEE")
     d.setdefault("heure_debut", "")
     d.setdefault("heure_fin", "")
     d.setdefault("arret", None)
     if not isinstance(d.get("meteo"), Mapping):
-        d["meteo"] = {"matin": "", "apres_midi": "", "conditions": ""}
+        d["meteo"] = {"matin": "", "apres_midi": "", "nuit": "", "conditions": ""}
     d.setdefault("equipes", [])
+    if not isinstance(d.get("journaliers"), Mapping):
+        d["journaliers"] = {
+            "actifs": False,
+            "nombre": None,
+            "heures": None,
+            "corps_etat": "",
+            "observation": "",
+        }
+    d.setdefault("motif_conflit_equipes", "")
     d.setdefault("lots_travailles", [])
     d.setdefault("materiaux", [])
+    d.setdefault("passation_sortante", "")
     d.setdefault("note_redacteur", "")
 
     champs_connus = set(SaisieJournalSerializer().fields)
@@ -569,8 +584,14 @@ def normaliser_saisie(data, *, projet, jour, utilisateur, existante=None, chemin
     fusion = {**base_existante, **data}
     if isinstance(data.get("meteo"), Mapping):
         fusion["meteo"] = {**base_existante.get("meteo", {}), **data["meteo"]}
+    if isinstance(data.get("journaliers"), Mapping):
+        fusion["journaliers"] = {
+            **base_existante.get("journaliers", {}),
+            **data["journaliers"],
+        }
     fusion.setdefault("projet_id", str(projet.id))
     fusion.setdefault("date", jour.isoformat())
+    fusion.setdefault("poste", base_existante.get("poste") or "JOURNEE")
 
     serializer = SaisieJournalSerializer(data=fusion)
     serializer.is_valid(raise_exception=True)
@@ -578,6 +599,8 @@ def normaliser_saisie(data, *, projet, jour, utilisateur, existante=None, chemin
 
     if saisie["projet_id"] != str(projet.id) or saisie["date"] != jour.isoformat():
         raise ValidationError("Le projet et la date du rapport sont immuables.")
+    if existante and base_existante.get("poste") and saisie["poste"] != base_existante["poste"]:
+        raise ValidationError("Le poste du rapport est immuable.")
 
     from apps.chantier.serializers import journal as contrats
 
@@ -714,8 +737,25 @@ def _pourcentages_acquis_veille(projet, jour: date) -> dict[str, float]:
     return acquis
 
 
-def valider_soumission(saisie, projet, chemins=(), conserver_ids=()):
+def _horaires_valides(debut: time | None, fin: time | None, poste: str) -> bool:
+    if debut is None or fin is None:
+        return False
+    if poste == "NUIT":
+        return fin != debut
+    return fin > debut
+
+
+def valider_soumission(
+    saisie,
+    projet,
+    chemins=(),
+    conserver_ids=(),
+    *,
+    auteur=None,
+    rapport_exclu_id=None,
+) -> list[dict]:
     erreurs: dict[str, list[str]] = {}
+    poste = saisie.get("poste") or "JOURNEE"
 
     def exiger(condition, cle, message):
         if not condition:
@@ -727,14 +767,36 @@ def valider_soumission(saisie, projet, chemins=(), conserver_ids=()):
         except ValueError:
             return None
 
-    exiger(
-        all(saisie["meteo"].get(k) for k in ("matin", "apres_midi", "conditions")),
-        "meteo",
-        "Matin, après-midi et conditions météo sont requis.",
-    )
+    meteo = saisie.get("meteo") or {}
+    exiger(bool(meteo.get("conditions")), "meteo", "Les conditions de travail sont requises.")
+    if poste == "NUIT":
+        exiger(
+            bool(meteo.get("nuit")),
+            "meteo",
+            "La météo de nuit est requise pour un poste de nuit.",
+        )
+    elif poste == "MATIN":
+        exiger(
+            bool(meteo.get("matin") or meteo.get("apres_midi")),
+            "meteo",
+            "La météo du poste du matin est requise.",
+        )
+    elif poste == "SOIR":
+        exiger(
+            bool(meteo.get("apres_midi") or meteo.get("nuit") or meteo.get("matin")),
+            "meteo",
+            "La météo du poste du soir est requise.",
+        )
+    else:
+        exiger(
+            all(meteo.get(k) for k in ("matin", "apres_midi")),
+            "meteo",
+            "Matin, après-midi et conditions météo sont requis.",
+        )
 
     debut, fin = horaire(saisie["heure_debut"]), horaire(saisie["heure_fin"])
     jour = date.fromisoformat(saisie["date"])
+    conflits: list[dict] = []
 
     if saisie["arret"]:
         exiger(
@@ -744,26 +806,31 @@ def valider_soumission(saisie, projet, chemins=(), conserver_ids=()):
         )
         if saisie["heure_debut"] or saisie["heure_fin"]:
             exiger(
-                debut is not None and fin is not None and fin > debut,
+                _horaires_valides(debut, fin, poste),
                 "heure_fin",
-                "Lorsque les horaires sont renseignés, la fin doit être postérieure au début.",
+                "Horaires incohérents pour ce poste.",
             )
         exiger(
             not saisie["activites"],
             "activites",
             "Une journée d'arrêt complet ne déclare pas d'avancement de travaux.",
         )
+        journaliers_arret = saisie.get("journaliers") or {}
         exiger(
-            not any(ligne.get("presents") for ligne in saisie["equipes"]),
+            not any(
+                ligne.get("presents") or ligne.get("manawas_presents")
+                for ligne in saisie["equipes"]
+            )
+            and not (journaliers_arret.get("actifs") or journaliers_arret.get("nombre")),
             "equipes",
-            "Une journée d'arrêt complet ne pointe pas d'équipe au travail.",
+            "Une journée d'arrêt complet ne pointe pas d'équipe ni de journaliers au travail.",
         )
     else:
         exiger(debut is not None, "heure_debut", "Un horaire HH:MM est requis.")
         exiger(
-            fin is not None and (debut is None or fin > debut),
+            fin is not None and (debut is None or _horaires_valides(debut, fin, poste)),
             "heure_fin",
-            "La fin doit être postérieure au début.",
+            "En poste de nuit, les horaires doivent différer ; sinon, la fin doit suivre le début.",
         )
         exiger(
             len((saisie.get("note_redacteur") or "").strip()) >= 10,
@@ -817,6 +884,23 @@ def valider_soumission(saisie, projet, chemins=(), conserver_ids=()):
                 lignes_ayant_avance.append((ligne, feuille.libelle))
 
         exiger_equipes(saisie, equipes, lignes_ayant_avance, exiger)
+
+        conflits = detecter_conflits_equipes(
+            saisie.get("equipes", []),
+            projet=projet,
+            jour=jour,
+            poste=poste,
+            auteur=auteur,
+            rapport_exclu_id=rapport_exclu_id,
+            utilisateur_lecteur=auteur,
+        )
+        if conflits:
+            exiger(
+                len((saisie.get("motif_conflit_equipes") or "").strip()) >= 10,
+                "equipes",
+                "Des membres sont déjà pointés sur un autre rapport ou poste ce jour : un motif "
+                "d'au moins 10 caractères est requis pour soumettre.",
+            )
 
         ids_avancees = {str(item["activite_id"]) for item, _ in lignes_ayant_avance}
         for point in saisie["lots_travailles"]:
@@ -892,8 +976,11 @@ def valider_soumission(saisie, projet, chemins=(), conserver_ids=()):
         )
         if ligne["heure_debut"] or ligne["heure_fin"]:
             d_inc, f_inc = horaire(ligne["heure_debut"]), horaire(ligne["heure_fin"])
+            horaire_inc_ok = d_inc is not None and f_inc is not None and (
+                True if poste == "NUIT" else f_inc >= d_inc
+            )
             exiger(
-                d_inc is not None and f_inc is not None and f_inc >= d_inc,
+                horaire_inc_ok,
                 "incidents",
                 "Les horaires de l'événement sont incohérents.",
             )
@@ -916,6 +1003,7 @@ def valider_soumission(saisie, projet, chemins=(), conserver_ids=()):
 
     if erreurs:
         raise RapportIncomplet("Le rapport est incomplet pour être soumis.", details=erreurs)
+    return conflits
 
 
 def _synchroniser_blocages_du_journal(journal, utilisateur) -> None:
@@ -987,17 +1075,19 @@ def creer_journal(*, projet, utilisateur, jour, data):
     saisie = normaliser_saisie(
         data, projet=projet, jour=jour, utilisateur=utilisateur, chemins=redacteur.chemins
     )
+    poste = saisie["poste"]
     if RapportJournalier.objects.filter(
-        projet=projet, auteur=utilisateur, date_rapport=jour
+        projet=projet, auteur=utilisateur, date_rapport=jour, poste=poste
     ).exists():
         raise RapportDejaExistant(
-            "Vous avez déjà un rapport sur ce chantier à cette date."
+            "Vous avez déjà un rapport sur ce chantier à cette date pour ce poste."
         ) from None
     try:
         with transaction.atomic():
             rapport = RapportJournalier.objects.create(
                 projet=projet,
                 date_rapport=jour,
+                poste=poste,
                 auteur=utilisateur,
                 cree_par=utilisateur,
                 statut=StatutRapport.BROUILLON,
@@ -1014,7 +1104,7 @@ def creer_journal(*, projet, utilisateur, jour, data):
             )
     except IntegrityError:
         raise RapportDejaExistant(
-            "Vous avez déjà un rapport sur ce chantier à cette date."
+            "Vous avez déjà un rapport sur ce chantier à cette date pour ce poste."
         ) from None
     tracer(journal, utilisateur, ActionAudit.CREATION, evenement="BROUILLON_CREE")
     return journal
@@ -1099,8 +1189,41 @@ def soumettre_journal(*, journal, utilisateur, data):
         for lot in s_ex.get("lots_travailles", []):
             if lot.get("lot_id"):
                 conserver_ids.add(str(lot["lot_id"]))
-    valider_soumission(journal.saisie, rapport.projet, chemins, conserver_ids=conserver_ids)
+    conflits = valider_soumission(
+        journal.saisie,
+        rapport.projet,
+        chemins,
+        conserver_ids=conserver_ids,
+        auteur=utilisateur,
+        rapport_exclu_id=rapport.pk,
+    )
     _synchroniser_blocages_du_journal(journal, utilisateur)
+    if conflits:
+        noms = ", ".join(
+            dict.fromkeys(c.get("personne_nom") or c["personne_id"] for c in conflits)
+        )
+        motif_redac = (journal.saisie.get("motif_conflit_equipes") or "").strip()
+        journal.arbitrage_conflit = {
+            "requis": True,
+            "acquitte": False,
+            "conflits": conflits,
+            "motif_redacteur": motif_redac,
+        }
+        desc = f"Conflit de pointage d'équipe ({noms}) — Motif rédacteur : {motif_redac}"
+        alerte, _creee = AlerteJournal.objects.update_or_create(
+            journal=journal,
+            cle="conflit-equipes",
+            defaults={"type": "CONFLIT_EQUIPE", "description": desc, "cree_par": utilisateur},
+        )
+        destinataires = {
+            t.utilisateur.pk
+            for permission in (ARBITRER_CONFLITS, VALIDER, APPROUVER)
+            for t in titulaires(rapport.projet, permission)
+            if t.concerne(chemins)
+        }
+        alerte.destinataires.set(destinataires)
+    else:
+        journal.arbitrage_conflit = {}
     journal.photographie = contexte_projet(
         rapport.projet,
         rapport.date_rapport,
@@ -1128,7 +1251,7 @@ def soumettre_journal(*, journal, utilisateur, data):
 
 
 @transaction.atomic
-def signer_journal(*, journal, utilisateur, etape, commentaire=""):
+def signer_journal(*, journal, utilisateur, etape, commentaire="", arbitrage_conflit=""):
     """Signature de l'étape en cours (`VALIDATION` ou `APPROBATION`, avec alias `CT` / `CP`)."""
     journal = verrouiller(journal)
     verifier_statut_projet_pour_ecriture(journal.rapport.projet)
@@ -1136,6 +1259,28 @@ def signer_journal(*, journal, utilisateur, etape, commentaire=""):
     cible_etape = (
         signatures.VALIDATION if etape in ("CT", signatures.VALIDATION) else signatures.APPROBATION
     )
+    arb = dict(journal.arbitrage_conflit or {})
+    if arb.get("requis") and not arb.get("acquitte"):
+        if not tient_fonction(journal.rapport.projet, utilisateur, ARBITRER_CONFLITS):
+            raise PermissionDenied(
+                "Ce rapport comporte un conflit d'équipe à arbitrer (permission "
+                "chantier.arbitrer_conflits_equipes requise)."
+            )
+        motif_arb = (arbitrage_conflit or "").strip()
+        if len(motif_arb) < 10:
+            raise ErreurMetier(
+                "Saisir un motif d'arbitrage d'au moins 10 caractères pour approuver malgré le "
+                "conflit d'équipe."
+            )
+        nom_arb = f"{utilisateur.prenom} {utilisateur.nom}".strip() or utilisateur.email
+        journal.arbitrage_conflit = {
+            **arb,
+            "acquitte": True,
+            "motif": motif_arb,
+            "par_id": str(utilisateur.pk),
+            "par_nom": nom_arb,
+            "arbitre_le": timezone.now().isoformat(),
+        }
     signatures.signer(journal, utilisateur, cible_etape, commentaire)
     journal.save()
     tracer(
@@ -1146,6 +1291,15 @@ def signer_journal(*, journal, utilisateur, etape, commentaire=""):
         evenement=f"SIGNATURE_{cible_etape}",
         commentaire=commentaire,
     )
+    if arb.get("requis") and not arb.get("acquitte"):
+        tracer(
+            journal,
+            utilisateur,
+            ActionAudit.VALIDATION,
+            avant={"arbitrage": "EN_ATTENTE"},
+            evenement="ARBITRAGE_CONFLIT_ACQUITTE",
+            commentaire=(journal.arbitrage_conflit or {}).get("motif", ""),
+        )
     return journal
 
 

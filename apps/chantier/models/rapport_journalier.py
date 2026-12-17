@@ -13,6 +13,13 @@ from apps.core.models import ModeleEntreprise
 __all__ = ["RapportJournalier"]
 
 
+class PosteRapport(models.TextChoices):
+    JOURNEE = "JOURNEE", _("Journée standard")
+    MATIN = "MATIN", _("Matin")
+    SOIR = "SOIR", _("Soir")
+    NUIT = "NUIT", _("Nuit")
+
+
 class RapportJournalier(ModeleEntreprise):
     """Journal de chantier quotidien."""
 
@@ -25,6 +32,12 @@ class RapportJournalier(ModeleEntreprise):
     date_rapport = models.DateField(
         _("date du rapport"),
         default=timezone.now,
+    )
+    poste = models.CharField(
+        _("poste / quart"),
+        max_length=20,
+        choices=PosteRapport.choices,
+        default=PosteRapport.JOURNEE,
     )
     auteur = models.ForeignKey(
         "accounts.Utilisateur",
@@ -110,11 +123,11 @@ class RapportJournalier(ModeleEntreprise):
             models.Index(fields=["statut"], name="idx_rapport_statut"),
         ]
         constraints = [
-            # Un rapport par rédacteur et par jour, sur sa partie du projet (30/10/2026).
+            # Un rapport par rédacteur, jour et poste sur sa partie du projet (multi-postes A7).
             models.UniqueConstraint(
-                fields=["projet", "auteur", "date_rapport"],
+                fields=["projet", "auteur", "date_rapport", "poste"],
                 condition=models.Q(supprime_le__isnull=True),
-                name="uq_rapport_projet_auteur_jour",
+                name="uq_rapport_projet_auteur_jour_poste",
             ),
         ]
 

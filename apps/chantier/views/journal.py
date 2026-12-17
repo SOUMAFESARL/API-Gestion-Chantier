@@ -39,7 +39,9 @@ from apps.chantier.serializers.journal import (
     SaisieJournalSerializer,
     SignatureJournalSerializer,
     SynchronisationJournalSerializer,
+    VerificationConflitsSerializer,
 )
+from apps.chantier.services.equipes_journal import detecter_conflits_equipes
 from apps.chantier.services.fonctions import projets_ids_avec_permission_chantier
 from apps.chantier.services.hors_ligne import paquet_hors_ligne, synchroniser
 from apps.chantier.services.journal import (
@@ -149,6 +151,7 @@ class JournalRapportsView(APIView):
                         "id": str(j.rapport_id),
                         "projet_id": str(j.rapport.projet_id),
                         "date": j.rapport.date_rapport.isoformat(),
+                        "poste": getattr(j.rapport, "poste", "JOURNEE") or "JOURNEE",
                         "statut": statut_journal(j),
                         "enregistre_le": j.modifie_le.isoformat(),
                     }
@@ -196,11 +199,19 @@ class JournalPreparationView(APIView):
             raise ValidationError("projet et date sont requis.")
         projet = get_object_or_404(projets_visibles(request), pk=params["projet"])
         self.check_object_permissions(request, projet)
+        poste = params.get("poste") or "JOURNEE"
         qs = journaux_visibles(request).filter(rapport__projet=projet, rapport__auteur=request.user)
-        journal = qs.filter(rapport__date_rapport=params["date"]).first()
+        journal = qs.filter(rapport__date_rapport=params["date"], rapport__poste=poste).first()
         precedent = (
-            qs.filter(rapport__date_rapport__lt=params["date"])
-            .order_by("-rapport__date_rapport")
+            journaux_visibles(request)
+            .filter(rapport__projet=projet)
+            .filter(
+                Q(rapport__date_rapport__lt=params["date"])
+                | Q(rapport__date_rapport=params["date"])
+            )
+            .exclude(rapport__date_rapport=params["date"], rapport__poste=poste)
+            .exclude(rapport__statut="BROUILLON")
+            .order_by("-rapport__date_rapport", "-rapport__soumis_le")
             .first()
         )
         return Response(
@@ -212,6 +223,7 @@ class JournalPreparationView(APIView):
                     journal=journal,
                     precedent=precedent,
                     utilisateur=request.user,
+                    poste=poste,
                 ),
             )
         )
@@ -234,13 +246,43 @@ class JournalHorsLigneView(APIView):
             raise ValidationError("projet est requis.")
         projet = get_object_or_404(projets_visibles(request), pk=params["projet"])
         self.check_object_permissions(request, projet)
+        poste = params.get("poste") or "JOURNEE"
         journaux = journaux_visibles(request).filter(
             rapport__projet=projet, rapport__auteur=request.user
         )
         paquet = paquet_hors_ligne(
-            projet, params.get("date") or aujourdhui(), request.user, journaux
+            projet, params.get("date") or aujourdhui(), request.user, journaux, poste=poste
         )
         return Response(charge_autorisee(request, paquet))
+
+
+class JournalVerificationConflitsView(APIView):
+    """Vérifie à chaud les conflits de pointage d'équipes inter-journaux ou double poste."""
+
+    permission_classes = [IsAuthenticated, PeutRedigerRapports]
+
+    @extend_schema(
+        tags=["Journal de chantier"],
+        request=VerificationConflitsSerializer,
+        responses=OpenApiTypes.OBJECT,
+        summary="Détecter les conflits d'équipes avant soumission",
+    )
+    def post(self, request):
+        serializer = VerificationConflitsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        donnees = serializer.validated_data
+        projet = get_object_or_404(projets_visibles(request), pk=donnees["projet_id"])
+        self.check_object_permissions(request, projet)
+        conflits = detecter_conflits_equipes(
+            donnees.get("equipes", []),
+            projet=projet,
+            jour=donnees["date"],
+            poste=donnees.get("poste") or "JOURNEE",
+            auteur=request.user,
+            rapport_exclu_id=donnees.get("rapport_id"),
+            utilisateur_lecteur=request.user,
+        )
+        return Response({"conflits": conflits})
 
 
 class JournalSynchroniserView(APIView):
@@ -395,6 +437,7 @@ class JournalValiderView(APIView):
             utilisateur=request.user,
             etape=self.etape,
             commentaire=serializer.validated_data["commentaire"],
+            arbitrage_conflit=serializer.validated_data.get("arbitrage_conflit", ""),
         )
         return Response(charge_autorisee(request, document(journal)))
 

@@ -30,6 +30,8 @@ class JournalChantier(ModeleEntreprise):
     signataires_attendus = models.JSONField(default=dict, blank=True)
     # [{"etape", "utilisateur_id", "nom", "signe_le", "commentaire"}] de la soumission en cours.
     signatures = models.JSONField(default=list, blank=True)
+    # Conflits inter-journaux ou double poste et arbitrage éventuel (A1-D6).
+    arbitrage_conflit = models.JSONField(default=dict, blank=True)
 
     class Meta:
         db_table = "journal_chantier"

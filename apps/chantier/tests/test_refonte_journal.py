@@ -16,11 +16,13 @@ from django.utils import timezone
 from apps.accounts.models import Role, RoleModulePermission, Utilisateur
 from apps.accounts.services.roles import initialiser_roles_par_defaut
 from apps.catalogue.models import CataloguePermission
-from apps.chantier.models import Blocage, JournalChantier, RapportJournalier
-from apps.chantier.selectors.journal import document, preparation
+from apps.chantier.models import AlerteJournal, Blocage, JournalChantier, RapportJournalier
+from apps.chantier.selectors.journal import document, journal_periode, preparation
 from apps.chantier.selectors.synthese import calculer as calculer_synthese
 from apps.chantier.selectors.synthese import projection as projection_synthese
 from apps.chantier.serializers.synthese import DemandeSyntheseSerializer
+from apps.chantier.services.equipes_journal import detecter_conflits_equipes
+from apps.chantier.services.hors_ligne import synchroniser
 from apps.chantier.services.journal import (
     RapportIncomplet,
     creer_journal,
@@ -202,7 +204,13 @@ def test_calendrier_ouvre_et_fenetre_lundi_accepte_vendredi(contexte_chantier):
     dimanche = date(2026, 10, 25)
     vendredi = date(2026, 10, 23)
 
-    with patch("apps.chantier.services.journal.aujourdhui", return_value=lundi):
+    with (
+        patch("apps.core.permissions._aujourdhui_chantier", return_value=lundi),
+        patch("apps.chantier.services.fonctions._aujourdhui", return_value=lundi),
+        patch("apps.chantier.services.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.meteo_suggeree_journal", return_value=None),
+    ):
         fenetre = jours_saisissables_ouvres(lundi)
         assert fenetre == [date(2026, 10, 22), vendredi, lundi]
 
@@ -254,7 +262,13 @@ def test_garde_fou_equipe_a3_et_trois_modes_mesure_f3(contexte_chantier):
         date_debut_prevue=date(2026, 10, 20), date_fin_prevue=date(2026, 10, 30)
     )
 
-    with patch("apps.chantier.services.journal.aujourdhui", return_value=lundi):
+    with (
+        patch("apps.core.permissions._aujourdhui_chantier", return_value=lundi),
+        patch("apps.chantier.services.fonctions._aujourdhui", return_value=lundi),
+        patch("apps.chantier.services.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.meteo_suggeree_journal", return_value=None),
+    ):
         journal = creer_journal(projet=c["projet"], utilisateur=c["cc"], jour=lundi, data={})
 
         # 1) Avancement sans équipe rattachée -> refusé à la soumission
@@ -627,7 +641,13 @@ def test_jours_proposes_sont_ceux_que_l_enregistrement_accepte(contexte_chantier
     Projet.objects.filter(pk=projet.pk).update(date_debut_prevue=vendredi)
     projet.refresh_from_db()
 
-    with patch("apps.chantier.services.journal.aujourdhui", return_value=lundi):
+    with (
+        patch("apps.core.permissions._aujourdhui_chantier", return_value=lundi),
+        patch("apps.chantier.services.fonctions._aujourdhui", return_value=lundi),
+        patch("apps.chantier.services.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.meteo_suggeree_journal", return_value=None),
+    ):
         assert jours_saisissables_ouvres(lundi) == [jeudi, vendredi, lundi]
         assert jours_saisissables_projet(projet, lundi) == [vendredi, lundi]
         # Un rapport déjà posé sur un jour plus ancien reste rouvrable.
@@ -728,7 +748,13 @@ def test_un_rapport_qui_atteint_le_prevu_cloture_la_feuille_au_jour_du_rapport(c
         "note_redacteur": "Les fouilles sont terminées.",
     }
 
-    with patch("apps.chantier.services.journal.aujourdhui", return_value=lundi):
+    with (
+        patch("apps.core.permissions._aujourdhui_chantier", return_value=lundi),
+        patch("apps.chantier.services.fonctions._aujourdhui", return_value=lundi),
+        patch("apps.chantier.services.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.meteo_suggeree_journal", return_value=None),
+    ):
         journal = creer_journal(projet=c["projet"], utilisateur=c["cc"], jour=lundi, data={})
         journal = soumettre_journal(journal=journal, utilisateur=c["cc"], data=saisie)
         journal = signer_journal(
@@ -746,3 +772,421 @@ def test_un_rapport_qui_atteint_le_prevu_cloture_la_feuille_au_jour_du_rapport(c
     # 60 % déclarés : la feuille reste ouverte, personne n'a rien à décider.
     assert c["f_pct"].cloture is False
     assert c["f_pct"].date_fin_reelle is None
+
+
+@pytest.mark.entreprise
+def test_poste_nuit_et_multi_postes_meme_jour(contexte_chantier):
+    """Poste de nuit (20:00 -> 05:00), météo nuit, multi-postes et passation de consignes."""
+    c = contexte_chantier
+    lundi = date(2026, 10, 26)
+    with (
+        patch("apps.core.permissions._aujourdhui_chantier", return_value=lundi),
+        patch("apps.chantier.services.fonctions._aujourdhui", return_value=lundi),
+        patch("apps.chantier.services.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.meteo_suggeree_journal", return_value=None),
+    ):
+        # 1) Poste JOURNEE refuse un horaire qui franchit minuit
+        j_jour = creer_journal(
+            projet=c["projet"], utilisateur=c["cc"], jour=lundi, data={"poste": "JOURNEE"}
+        )
+        saisie_jour_invalide = {
+            "poste": "JOURNEE",
+            "heure_debut": "20:00",
+            "heure_fin": "05:00",
+            "meteo": {"matin": "ENSOLEILLE", "apres_midi": "NUAGEUX", "conditions": "FAVORABLES"},
+            "note_redacteur": "Test horaire de nuit sur poste journée.",
+        }
+        with pytest.raises(RapportIncomplet) as exc_h:
+            soumettre_journal(journal=j_jour, utilisateur=c["cc"], data=saisie_jour_invalide)
+        assert "heure_fin" in exc_h.value.details
+
+        # 2) Poste JOURNEE valide avec consignes de passation
+        j_jour = soumettre_journal(
+            journal=j_jour,
+            utilisateur=c["cc"],
+            data={
+                "poste": "JOURNEE",
+                "heure_debut": "07:30",
+                "heure_fin": "17:00",
+                "meteo": {
+                    "matin": "ENSOLEILLE",
+                    "apres_midi": "NUAGEUX",
+                    "conditions": "FAVORABLES",
+                },
+                "passation_sortante": "Zone B coffrée, prête pour coulage de nuit.",
+                "note_redacteur": "Journée terminée sans incident.",
+            },
+        )
+        assert j_jour.rapport.poste == "JOURNEE"
+
+        # 3) Poste NUIT le même jour : la préparation reçoit la passation du jour
+        prep_nuit = preparation(
+            c["projet"], lundi, precedent=j_jour, utilisateur=c["cc"], poste="NUIT"
+        )
+        assert prep_nuit["poste"] == "NUIT"
+        assert prep_nuit["passation_entrante"]["texte"] == (
+            "Zone B coffrée, prête pour coulage de nuit."
+        )
+
+        # 4) Poste NUIT : 20:00 -> 05:00 et météo nuit seuls acceptés
+        j_nuit = creer_journal(
+            projet=c["projet"], utilisateur=c["cc"], jour=lundi, data={"poste": "NUIT"}
+        )
+        j_nuit = soumettre_journal(
+            journal=j_nuit,
+            utilisateur=c["cc"],
+            data={
+                "poste": "NUIT",
+                "heure_debut": "20:00",
+                "heure_fin": "05:00",
+                "meteo": {"nuit": "NUAGEUX", "conditions": "FAVORABLES"},
+                "note_redacteur": "Coulage de nuit exécuté sans incident.",
+            },
+        )
+        assert j_nuit.rapport.poste == "NUIT"
+        doc_nuit = document(j_nuit)
+        assert doc_nuit["poste"] == "NUIT"
+
+        req = RequestFactory().get("/")
+        req.user = c["cc"]
+        lignes = journal_periode(req, lundi, lundi, projet_id=c["projet"].id)
+        postes_retournes = {ligne["poste"] for ligne in lignes if ligne["chantier"]["redacteur_id"] == str(c["cc"].id)}
+        assert postes_retournes == {"JOURNEE", "NUIT"}
+
+
+@pytest.mark.entreprise
+def test_bloc_journaliers_et_renfort_equipe_vide_a4(contexte_chantier):
+    """Équipe sans membre nominatif avec Manawas + bloc dédié Journaliers rattachable aux tâches."""
+    c = contexte_chantier
+    lundi = date(2026, 10, 26)
+    eq_vide = EquipeChantier.objects.create(
+        projet=c["projet"], nom="Équipe Manawas Coffrage", corps_etat="COFFRAGE"
+    )
+    AffectationEquipeElement.objects.create(
+        element=c["f_qte"], equipe=eq_vide, cree_par=c["cp"]
+    )
+    AffectationEquipeElement.objects.create(
+        element=c["f_pct"], equipe=eq_vide, cree_par=c["cp"]
+    )
+    with (
+        patch("apps.core.permissions._aujourdhui_chantier", return_value=lundi),
+        patch("apps.chantier.services.fonctions._aujourdhui", return_value=lundi),
+        patch("apps.chantier.services.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.meteo_suggeree_journal", return_value=None),
+    ):
+        journal = creer_journal(projet=c["projet"], utilisateur=c["cc"], jour=lundi, data={})
+        journal = soumettre_journal(
+            journal=journal,
+            utilisateur=c["cc"],
+            data={
+                "heure_debut": "07:30",
+                "heure_fin": "17:00",
+                "meteo": {
+                    "matin": "ENSOLEILLE",
+                    "apres_midi": "ENSOLEILLE",
+                    "conditions": "FAVORABLES",
+                },
+                "equipes": [
+                    {
+                        "equipe_id": str(eq_vide.id),
+                        "presents": [],
+                        "retards": [],
+                        "heures": 6,
+                        "manawas_presents": True,
+                        "nombre_manawas": 4,
+                    }
+                ],
+                "journaliers": {
+                    "actifs": True,
+                    "nombre": None,
+                    "heures": 7,
+                    "corps_etat": "Manutention béton",
+                    "observation": "Renfort ponctuel coulage",
+                },
+                "activites": [
+                    {
+                        "activite_id": str(c["f_qte"].id),
+                        "equipe_ids": [],
+                        "journaliers_affectes": True,
+                        "quantite_jour": 15,
+                    },
+                    {
+                        "activite_id": str(c["f_pct"].id),
+                        "equipe_ids": [str(eq_vide.id)],
+                        "pourcentage_jour": 20,
+                    },
+                ],
+                "note_redacteur": "Travaux conduits par les journaliers et renfort manawas.",
+            },
+        )
+    assert journal.rapport.effectif_present == 4
+    doc = document(journal)
+    assert doc["journaliers"]["actifs"] is True
+    assert any("Journaliers" in ligne["equipes_noms"] for lot in doc["travaux"] for ligne in lot["activites"])
+    from apps.chantier.services.pdf_journal import generer_pdf_journal_chantier
+
+    pdf_octets = generer_pdf_journal_chantier(journal.rapport, journal)
+    assert pdf_octets.startswith(b"%PDF-")
+
+
+@pytest.mark.entreprise
+def test_conflits_equipes_intra_et_inter_arbitrage(contexte_chantier):
+    """Verrou intra-journal, détection RG-01 inter-projets, motif, AlerteJournal et arbitrage."""
+    from rest_framework.exceptions import PermissionDenied, ValidationError
+
+    c = contexte_chantier
+    lundi = date(2026, 10, 26)
+
+    # Second projet confidentiel où cc n'est pas affecté, avec la même personne p1
+    autre_cp = _creer_utilisateur(
+        f"cp2-{uuid.uuid4().hex[:6]}@demo.ci", "Ali", "Bamba", RoleGlobal.CHEF_PROJET
+    )
+    autre_cc = _creer_utilisateur(
+        f"cc2-{uuid.uuid4().hex[:6]}@demo.ci", "Sali", "Diallo", RoleGlobal.CHEF_CHANTIER
+    )
+    autre_projet = Projet.objects.create(
+        reference=f"PRJ-{uuid.uuid4().hex[:4].upper()}",
+        nom="Chantier Confidentiel B",
+        ville="Abidjan",
+        statut=StatutProjet.EN_COURS,
+        budget_initial_montant=5_000_000_00,
+        date_debut_prevue=date(2026, 10, 1),
+        date_fin_prevue=date(2026, 12, 31),
+        chef_projet=autre_cp,
+    )
+    Projet.objects.filter(pk=autre_projet.pk).update(
+        cree_le=datetime(2026, 10, 1, 8, 0, tzinfo=ZoneInfo("Africa/Abidjan"))
+    )
+    autre_projet.refresh_from_db()
+    AffectationProjet.objects.create(
+        projet=autre_projet,
+        utilisateur=autre_cc,
+        role_projet=RoleProjet.CHEF_CHANTIER,
+        date_debut=date(2026, 10, 1),
+        cree_par=autre_cp,
+    )
+    AffectationProjet.objects.create(
+        projet=autre_projet,
+        utilisateur=autre_cp,
+        role_projet=RoleProjet.CHEF_PROJET,
+        date_debut=date(2026, 10, 1),
+        cree_par=autre_cp,
+    )
+    niv_lot_b = NiveauProjet.objects.create(projet=autre_projet, ordre=1, libelle="Lot", alerter=True)
+    niv_tache_b = NiveauProjet.objects.create(
+        projet=autre_projet, ordre=2, libelle="Tâche", alerter=False
+    )
+    lot_b = Element.objects.create(
+        projet=autre_projet,
+        niveau=niv_lot_b,
+        code="LOT-B",
+        libelle="Lot B",
+        mode_execution=ModeExecution.REGIE,
+        date_debut_prevue=date(2026, 10, 1),
+        date_fin_prevue=date(2026, 12, 31),
+        cree_par=autre_cp,
+    )
+    tache_b = Element.objects.create(
+        projet=autre_projet,
+        parent=lot_b,
+        niveau=niv_tache_b,
+        code="B.1",
+        libelle="Tâche B",
+        mode_mesure=ModeMesure.POURCENTAGE,
+        date_debut_prevue=date(2026, 10, 1),
+        date_fin_prevue=date(2026, 12, 31),
+        cree_par=autre_cp,
+    )
+    eq_b = EquipeChantier.objects.create(projet=autre_projet, nom="Équipe Secrète")
+    MembreEquipeChantier.objects.create(
+        equipe=eq_b, personne=c["p1"], date_arrivee=date(2026, 10, 1), cree_par=autre_cp
+    )
+    AffectationEquipeElement.objects.create(element=tache_b, equipe=eq_b, cree_par=autre_cp)
+
+    # Rendre p1 également membre de eq_inutilisee (affectée à f_qte) sur le chantier 1
+    AffectationEquipeElement.objects.get_or_create(
+        element=c["f_qte"], equipe=c["eq_inutilisee"], defaults={"cree_par": c["cp"]}
+    )
+    MembreEquipeChantier.objects.create(
+        equipe=c["eq_inutilisee"], personne=c["p1"], date_arrivee=date(2026, 10, 1), cree_par=c["cp"]
+    )
+
+    with (
+        patch("apps.core.permissions._aujourdhui_chantier", return_value=lundi),
+        patch("apps.chantier.services.fonctions._aujourdhui", return_value=lundi),
+        patch("apps.chantier.services.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.aujourdhui", return_value=lundi),
+        patch("apps.chantier.selectors.journal.meteo_suggeree_journal", return_value=None),
+    ):
+        # 1) Intra-journal : p1 dans 2 équipes du même rapport -> rejeté en direct
+        j1 = creer_journal(projet=c["projet"], utilisateur=c["cc"], jour=lundi, data={})
+        with pytest.raises(ValidationError):
+            modifier_journal(
+                journal=j1,
+                utilisateur=c["cc"],
+                data={
+                    "equipes": [
+                        {"equipe_id": str(c["eq_macons"].id), "presents": [str(c["p1"].id)], "heures": 8},
+                        {"equipe_id": str(c["eq_inutilisee"].id), "presents": [str(c["p1"].id)], "heures": 8},
+                    ]
+                },
+            )
+
+        # 2) En synchronisation hors ligne, le doublon intra-journal est écarté proprement
+        res_sync = synchroniser(
+            projet=c["projet"],
+            utilisateur=c["cc"],
+            saisie={
+                "projet_id": str(c["projet"].id),
+                "date": lundi.isoformat(),
+                "poste": "JOURNEE",
+                "heure_debut": "07:30",
+                "heure_fin": "17:00",
+                "meteo": {"matin": "ENSOLEILLE", "apres_midi": "NUAGEUX", "conditions": "FAVORABLES"},
+                "equipes": [
+                    {"equipe_id": str(c["eq_macons"].id), "presents": [str(c["p1"].id)], "heures": 8},
+                    {"equipe_id": str(c["eq_inutilisee"].id), "presents": [str(c["p1"].id)], "heures": 8},
+                ],
+                "lots_travailles": [],
+                "activites": [],
+                "materiaux": [],
+                "livraisons": [],
+                "besoins": [],
+                "equipements": [],
+                "incidents": [],
+                "blocages": [],
+                "photos": [],
+                "pieces_jointes": [],
+                "previsions": [],
+                "note_redacteur": "Sync hors ligne.",
+            },
+            soumettre=False,
+        )
+        assert any(r["section"] == "equipes" for r in res_sync["lignes_refusees"])
+
+        # 3) Autre chantier soumet p1 ce même jour -> conflit inter-journaux RG-01 sur chantier 1
+        j_b = creer_journal(projet=autre_projet, utilisateur=autre_cc, jour=lundi, data={})
+        soumettre_journal(
+            journal=j_b,
+            utilisateur=autre_cc,
+            data={
+                "heure_debut": "07:30",
+                "heure_fin": "17:00",
+                "meteo": {"matin": "ENSOLEILLE", "apres_midi": "NUAGEUX", "conditions": "FAVORABLES"},
+                "equipes": [{"equipe_id": str(eq_b.id), "presents": [str(c["p1"].id)], "heures": 8}],
+                "note_redacteur": "Pointage chantier B.",
+            },
+        )
+        conflits_cc = detecter_conflits_equipes(
+            [{"equipe_id": str(c["eq_macons"].id), "presents": [str(c["p1"].id)]}],
+            projet=c["projet"],
+            jour=lundi,
+            poste="JOURNEE",
+            auteur=c["cc"],
+            utilisateur_lecteur=c["cc"],
+        )
+        assert len(conflits_cc) == 1
+        assert conflits_cc[0]["confidentiel"] is True
+        assert conflits_cc[0]["projet_nom"] == ""
+
+        # Soumission sans motif -> refusée ; avec motif >= 10 -> acceptée + AlerteJournal + arbitrage requis
+        base_j1 = {
+            "heure_debut": "07:30",
+            "heure_fin": "17:00",
+            "meteo": {"matin": "ENSOLEILLE", "apres_midi": "NUAGEUX", "conditions": "FAVORABLES"},
+            "equipes": [{"equipe_id": str(c["eq_macons"].id), "presents": [str(c["p1"].id)], "heures": 8}],
+            "note_redacteur": "Pointage équipe maçons sur chantier 1.",
+        }
+        with pytest.raises(RapportIncomplet):
+            soumettre_journal(journal=j1, utilisateur=c["cc"], data=base_j1)
+
+        j1 = soumettre_journal(
+            journal=j1,
+            utilisateur=c["cc"],
+            data={**base_j1, "motif_conflit_equipes": "Temps partagé matin / après-midi validé"},
+        )
+        assert j1.arbitrage_conflit["requis"] is True
+        assert j1.arbitrage_conflit["acquitte"] is False
+        assert AlerteJournal.objects.filter(journal=j1, type="CONFLIT_EQUIPE").exists()
+
+        # CT (sans droit chantier.arbitrer_conflits_equipes par défaut) ne peut pas passer outre
+        with pytest.raises(PermissionDenied):
+            signer_journal(
+                journal=j1,
+                utilisateur=c["ct"],
+                etape="VALIDATION",
+                commentaire="Ok",
+                arbitrage_conflit="Accord d'arbitrage test",
+            )
+
+        # Donner le droit chantier.arbitrer_conflits_equipes au rôle CT puis acquitter
+        from rest_framework.test import APIClient
+
+        from apps.accounts.services.authentification import emettre_jetons
+        from apps.catalogue.models import CatalogueModule
+
+        mod_chantier = CatalogueModule.objects.get(code="chantier")
+        perm_arb = CataloguePermission.objects.get(code="chantier.arbitrer_conflits_equipes")
+        rmp_ct = RoleModulePermission.objects.get(
+            role=c["ct"].role, module_catalogue=mod_chantier, supprime_le__isnull=True
+        )
+        rmp_ct.permissions_catalogue.add(perm_arb)
+        with pytest.raises(ErreurMetier):
+            signer_journal(
+                journal=j1,
+                utilisateur=c["ct"],
+                etape="VALIDATION",
+                commentaire="Ok",
+                arbitrage_conflit="court",
+            )
+        j1 = signer_journal(
+            journal=j1,
+            utilisateur=c["ct"],
+            etape="VALIDATION",
+            commentaire="Validé après arbitrage",
+            arbitrage_conflit="Temps partagé confirmé entre les deux chefs",
+        )
+        assert j1.arbitrage_conflit["acquitte"] is True
+        assert statut_journal(j1) == "VALIDE"
+
+        # Après acquittement, l'approbateur approuve normalement sans re-saisir d'arbitrage
+        j1 = signer_journal(
+            journal=j1, utilisateur=c["cp"], etape="APPROBATION", commentaire="Approuvé"
+        )
+        assert statut_journal(j1) == "APPROUVE"
+
+        # Vérification HTTP : endpoint verifier-conflits + preparation?poste=NUIT + hors-ligne
+        client_cc = APIClient()
+        client_cc.credentials(HTTP_AUTHORIZATION=f"Bearer {emettre_jetons(c['cc'])['access']}")
+        resp_verif = client_cc.post(
+            "/api/v1/chantier/rapports/verifier-conflits/",
+            {
+                "projet_id": str(c["projet"].id),
+                "date": lundi.isoformat(),
+                "poste": "NUIT",
+                "equipes": [{"equipe_id": str(c["eq_macons"].id), "presents": [str(c["p1"].id)]}],
+            },
+            format="json",
+        )
+        assert resp_verif.status_code == 200
+        conflits_http = resp_verif.json()["conflits"]
+        assert len(conflits_http) >= 1
+        assert all(
+            item["confidentiel"] is True and item["projet_nom"] == ""
+            for item in conflits_http
+            if item["projet_id"] == ""
+        )
+
+        resp_prep_nuit = client_cc.get(
+            f"/api/v1/chantier/rapports/preparation/?projet={c['projet'].id}&date={lundi.isoformat()}&poste=NUIT"
+        )
+        assert resp_prep_nuit.status_code == 200
+        assert resp_prep_nuit.json()["poste"] == "NUIT"
+
+        resp_hl_nuit = client_cc.get(
+            f"/api/v1/chantier/rapports/hors-ligne/?projet={c['projet'].id}&date={lundi.isoformat()}&poste=NUIT"
+        )
+        assert resp_hl_nuit.status_code == 200
+        assert resp_hl_nuit.json()["jours"][0]["poste"] == "NUIT"

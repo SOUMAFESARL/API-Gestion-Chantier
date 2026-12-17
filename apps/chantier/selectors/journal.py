@@ -11,17 +11,23 @@ from django.db.models import Q
 from apps.accounts.models import Utilisateur
 from apps.chantier.models import Blocage, JournalChantier, RelanceJournal
 from apps.chantier.services import signatures as circuit_signatures
-from apps.chantier.services.equipes_journal import equipes_du_journal, equipes_par_feuille
+from apps.chantier.services.equipes_journal import (
+    detecter_conflits_equipes,
+    effectif_present,
+    equipes_du_journal,
+    equipes_par_feuille,
+)
 from apps.chantier.services.fonctions import (
     APPROUVER,
+    ARBITRER_CONFLITS,
     REDIGER,
     VALIDER,
     chemins_des_cases,
     projets_ids_avec_permission_chantier,
+    tient_fonction,
     titulaire_de,
     titulaires,
 )
-from apps.core.droits import est_dg
 from apps.chantier.services.journal import (
     aujourdhui,
     cases_du_journal,
@@ -31,6 +37,7 @@ from apps.chantier.services.journal import (
     premier_jour_rapport,
     statut_journal,
 )
+from apps.core.droits import est_dg
 from apps.core.enums import ModeExecution, StatutActivite, StatutBlocage
 from apps.core.permissions import filtrer_queryset_par_affectations
 from apps.projets.models import ModeMesure, Projet
@@ -92,6 +99,7 @@ def filtre_journaux(qs, filtres, utilisateur):
     for cle, champ in (
         ("projet", "rapport__projet_id"),
         ("date", "rapport__date_rapport"),
+        ("poste", "rapport__poste"),
         ("date_debut", "rapport__date_rapport__gte"),
         ("date_fin", "rapport__date_rapport__lte"),
     ):
@@ -284,7 +292,7 @@ def contexte_projet(
             )
 
     equipes = equipes_du_journal(cases, jour)
-    if any(e["presence"] for e in equipes):
+    if equipes or cases.feuilles:
         sections.append("EQUIPES")
 
     return {
@@ -332,6 +340,7 @@ def existant(journal):
     )
     return {
         "id": str(journal.rapport_id),
+        "poste": journal.rapport.poste or "JOURNEE",
         "statut": statut,
         "saisie": saisie,
         "enregistre_le": journal.modifie_le.isoformat(),
@@ -339,6 +348,7 @@ def existant(journal):
         if journal.rapport.statut == "REJETE"
         else None,
         "alertes_envoyees": [a.cle for a in journal.alertes.all()],
+        "arbitrage_conflit": journal.arbitrage_conflit or {},
     }
 
 
@@ -398,14 +408,28 @@ def _normaliser_contexte_lu(contexte: dict) -> dict:
     return c
 
 
-def preparation(projet, jour: date, *, journal=None, precedent=None, utilisateur=None):
+def preparation(
+    projet, jour: date, *, journal=None, precedent=None, utilisateur=None, poste: str = "JOURNEE"
+):
     if journal:
+        poste = journal.rapport.poste or poste
         chemins = chemins_des_cases(journal.perimetre_ids)
     else:
         redacteur = titulaire_de(projet, utilisateur, REDIGER)
         chemins = redacteur.chemins if redacteur else ()
 
     saisie_precedente = migrer_saisie_ancienne(precedent.saisie) if precedent else {}
+    passation_texte = (saisie_precedente.get("passation_sortante") or "").strip()
+    passation_entrante = (
+        {
+            "texte": passation_texte,
+            "poste": precedent.rapport.poste or "JOURNEE",
+            "date": precedent.rapport.date_rapport.isoformat(),
+            "auteur": nom(precedent.rapport.auteur),
+        }
+        if precedent and passation_texte
+        else None
+    )
     previsions_veille = [
         {
             "activite_id": p.get("activite_id"),
@@ -466,8 +490,31 @@ def preparation(projet, jour: date, *, journal=None, precedent=None, utilisateur
 
     from apps.projets.models.calendrier import SemaineType
 
+    conflits_equipes = (
+        detecter_conflits_equipes(
+            (journal.saisie or {}).get("equipes", []),
+            projet=projet,
+            jour=jour,
+            poste=poste,
+            auteur=utilisateur,
+            rapport_exclu_id=journal.rapport_id,
+            utilisateur_lecteur=utilisateur,
+        )
+        if journal and (journal.saisie or {}).get("equipes")
+        else []
+    )
+    peut_arbitrer = bool(
+        utilisateur
+        and (
+            getattr(utilisateur, "is_superuser", False)
+            or est_dg(utilisateur)
+            or tient_fonction(projet, utilisateur, ARBITRER_CONFLITS)
+        )
+    )
+
     return {
         "aujourdhui": aujourdhui().isoformat(),
+        "poste": poste,
         "est_jour_ouvre": est_jour_ouvre_entreprise(jour),
         "horaires_defaut": SemaineType.courante().horaires_du_jour(jour),
         "jours_saisissables": [
@@ -478,18 +525,23 @@ def preparation(projet, jour: date, *, journal=None, precedent=None, utilisateur
         # (chantier pas encore commencé ou enregistré) au lieu de la deviner.
         "premier_jour": premier_jour_rapport(projet).isoformat(),
         "meteo_suggeree": meteo_suggeree_journal(projet.ville),
+        "passation_entrante": passation_entrante,
         "previsions_veille": previsions_veille,
         "blocages_ouverts": blocages_ouverts_projet(projet),
         **{k: contexte[k] for k in ("projet", "lots", "sections", "activites", "materiaux")},
         "equipes": contexte.get("equipes", []),
         "reprises": reprises,
+        "conflits_equipes": conflits_equipes,
+        "peut_arbitrer_conflits": peut_arbitrer,
         "rapport": existant(journal) if journal else None,
     }
 
 
 def reference(journal):
     r = journal.rapport
-    return f"RJ-{r.projet.reference}-{r.date_rapport:%Y%m%d}"
+    base = f"RJ-{r.projet.reference}-{r.date_rapport:%Y%m%d}"
+    poste = getattr(r, "poste", "JOURNEE") or "JOURNEE"
+    return f"{base}-{poste}" if poste != "JOURNEE" else base
 
 
 def _signataires(journal, etape, *, ouverte, rejete) -> list[dict]:
@@ -660,6 +712,8 @@ def presences_equipes(saisie, contexte) -> list[dict]:
                 "heures": ligne.get("heures"),
                 "qualite": ligne.get("qualite") or None,
                 "observation": ligne.get("observation") or "",
+                "manawas_presents": bool(ligne.get("manawas_presents")),
+                "nombre_manawas": ligne.get("nombre_manawas"),
             }
         )
     return lignes
@@ -838,10 +892,14 @@ def document(
                     "jalon_atteint": bool(m.get("jalon_atteint")),
                     "avancement_theorique": a["avancement_theorique"],
                     "equipes_noms": [
-                        noms_equipes[str(eid)]
-                        for eid in m.get("equipe_ids", [])
-                        if str(eid) in noms_equipes
+                        *(
+                            noms_equipes[str(eid)]
+                            for eid in m.get("equipe_ids", [])
+                            if str(eid) in noms_equipes
+                        ),
+                        *(["Journaliers"] if m.get("journaliers_affectes") else []),
                     ],
+                    "journaliers_affectes": bool(m.get("journaliers_affectes")),
                     "localisation": m.get("localisation") or "",
                     "observation": m.get("observation") or None,
                 }
@@ -898,9 +956,8 @@ def document(
 
     equipes = presences_equipes(saisie, contexte)
     effectifs = effectifs_historiques if effectifs_historiques and not saisie["arret"] else None
-    personnes_uniques = {
-        str(p) for l_eq in saisie.get("equipes", []) for p in l_eq.get("presents", [])
-    }
+    journaliers = saisie.get("journaliers") or {}
+    a_journaliers = bool(journaliers.get("actifs")) or journaliers.get("nombre") is not None
     membres_uniques_prevus = {
         str(m["personne_id"])
         for e_ctx in contexte.get("equipes", [])
@@ -911,8 +968,8 @@ def document(
     }
 
     eff_present = (
-        sum(item.get("presents") or 0 for item in effectifs or []) + len(personnes_uniques)
-        if effectifs is not None or equipes
+        effectif_present({**saisie, "effectifs": effectifs or []})
+        if effectifs is not None or equipes or a_journaliers
         else None
     )
     eff_prevu = (
@@ -941,6 +998,7 @@ def document(
         "id": str(r.id),
         "reference": reference(journal) if r.soumis_le else None,
         "date": r.date_rapport.isoformat(),
+        "poste": getattr(r, "poste", "JOURNEE") or "JOURNEE",
         "chantier": {
             "projet_id": str(r.projet_id),
             "projet_nom": contexte["projet"]["nom"],
@@ -971,6 +1029,7 @@ def document(
         "meteo": saisie["meteo"],
         "effectifs": effectifs,
         "equipes": equipes,
+        "journaliers": journaliers,
         "travaux": travaux,
         "materiaux": _agreger_materiaux_et_livraisons(saisie),
         "livraisons": saisie["livraisons"],
@@ -1000,6 +1059,9 @@ def document(
         ],
         "pieces_jointes": saisie["pieces_jointes"],
         "previsions": saisie["previsions"],
+        "passation_sortante": saisie.get("passation_sortante") or "",
+        "motif_conflit_equipes": saisie.get("motif_conflit_equipes") or "",
+        "arbitrage_conflit": journal.arbitrage_conflit or {},
         "saisie": saisie,
         "enregistre_le": journal.modifie_le.isoformat(),
     }
@@ -1009,6 +1071,7 @@ ENTREE_CHAMPS = (
     "id",
     "reference",
     "date",
+    "poste",
     "chantier",
     "lots",
     "statut",
@@ -1049,6 +1112,7 @@ def entree_manquante(projet, jour, contexte, *, dernier=None, relance_le=None, r
         "id": identifiant_ligne(projet, jour, redacteur),
         "reference": None,
         "date": jour.isoformat(),
+        "poste": "JOURNEE",
         "chantier": {
             "projet_id": str(projet.id),
             "projet_nom": projet.nom,
@@ -1093,7 +1157,9 @@ def journal_periode(request, debut, fin, *, projet_id=None, brouillons_visibles=
     if projet_id:
         qs = qs.filter(rapport__projet_id=projet_id)
     rapports = list(qs)
-    par_ligne = {cle_ligne(j): j for j in rapports}
+    par_ligne: dict[tuple, list] = defaultdict(list)
+    for j in rapports:
+        par_ligne[cle_ligne(j)].append(j)
     relances = relances_du_jour(
         {p.id for p in projets} | {j.rapport.projet_id for j in rapports}, debut, fin
     )
@@ -1124,17 +1190,23 @@ def journal_periode(request, debut, fin, *, projet_id=None, brouillons_visibles=
                 cle = (projet.id, redacteur.pk if redacteur else None, jour)
                 if not cal.est_ouvre(jour) and cle not in par_ligne:
                     continue
-                j = par_ligne.pop(cle, None)
-                if j and (j.rapport.statut != "BROUILLON" or j.rapport.auteur_id == lecteur):
-                    charges.append(
-                        entree(
-                            j,
-                            contexte=j.photographie or contexte,
-                            relance_le=relances.get(cle),
-                            arbre=arbres_cache[projet.id],
-                            calendrier=cal_arbre,
+                journaux_jour = par_ligne.pop(cle, [])
+                visibles_jour = [
+                    j
+                    for j in journaux_jour
+                    if j.rapport.statut != "BROUILLON" or j.rapport.auteur_id == lecteur
+                ]
+                if visibles_jour:
+                    for j in visibles_jour:
+                        charges.append(
+                            entree(
+                                j,
+                                contexte=j.photographie or contexte,
+                                relance_le=relances.get(cle),
+                                arbre=arbres_cache[projet.id],
+                                calendrier=cal_arbre,
+                            )
                         )
-                    )
                 elif cal.est_ouvre(jour):
                     charges.append(
                         entree_manquante(
@@ -1146,18 +1218,19 @@ def journal_periode(request, debut, fin, *, projet_id=None, brouillons_visibles=
                         )
                     )
 
-    for j in par_ligne.values():
-        if j.rapport.statut != "BROUILLON" or j.rapport.auteur_id == lecteur:
-            pid = j.rapport.projet_id
-            if pid not in arbres_cache:
-                arbres_cache[pid] = charger_arbre(j.rapport.projet)
-            charges.append(
-                entree(
-                    j,
-                    relance_le=relances.get(cle_ligne(j)),
-                    arbre=arbres_cache[pid],
+    for journaux_restants in par_ligne.values():
+        for j in journaux_restants:
+            if j.rapport.statut != "BROUILLON" or j.rapport.auteur_id == lecteur:
+                pid = j.rapport.projet_id
+                if pid not in arbres_cache:
+                    arbres_cache[pid] = charger_arbre(j.rapport.projet)
+                charges.append(
+                    entree(
+                        j,
+                        relance_le=relances.get(cle_ligne(j)),
+                        arbre=arbres_cache[pid],
+                    )
                 )
-            )
 
     return sorted(
         charges, key=lambda c: (c["date"], c["chantier"]["projet_reference"]), reverse=True

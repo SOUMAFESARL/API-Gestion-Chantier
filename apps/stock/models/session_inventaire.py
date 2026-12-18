@@ -160,6 +160,10 @@ class SessionInventaire(ModeleEntreprise):
     def valider_et_cloturer(self, valideur, commentaire: str = "") -> list:
         """Valide l'inventaire et génère les mouvements d'ajustement (SFD F9-6, RG-STK-05)."""
         from apps.stock.models.mouvement_stock import MouvementStock
+        from apps.stock.selectors.etat import (
+            calculer_cout_entree_inventaire,
+            calculer_cout_sortie_fifo,
+        )
 
         if self.statut != StatutSessionInventaire.BROUILLON:
             raise ValidationError(
@@ -196,6 +200,15 @@ class SessionInventaire(ModeleEntreprise):
                     if ligne.commentaire:
                         motif += f" — {ligne.commentaire}"
 
+                    cu_inv = (
+                        calculer_cout_sortie_fifo(
+                            self.projet_id, ligne.article_id, abs(ligne.ecart)
+                        )
+                        if ligne.ecart < Decimal("0")
+                        else calculer_cout_entree_inventaire(
+                            self.projet_id, ligne.article_id
+                        )
+                    )
                     mouvement = MouvementStock(
                         entreprise=self.entreprise,
                         projet=self.projet,
@@ -203,6 +216,7 @@ class SessionInventaire(ModeleEntreprise):
                         article=ligne.article,
                         type_mouvement=TypeMouvementStock.INVENTAIRE,
                         quantite=ligne.ecart,
+                        cout_unitaire_centimes=cu_inv,
                         source=SourceMouvementStock.INVENTAIRE,
                         reference_piece=self.reference,
                         auteur=valideur,

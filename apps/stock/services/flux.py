@@ -28,7 +28,7 @@ from apps.stock.models import (
     TransfertStock,
 )
 from apps.stock.permissions import exiger_acces_projet_stock
-from apps.stock.selectors.etat import solde_article_chantier
+from apps.stock.selectors.etat import calculer_cout_sortie_fifo, solde_article_chantier
 from apps.stock.services.approvisionnements import generer_reference_stock
 
 __all__ = [
@@ -182,6 +182,8 @@ def enregistrer_stock_initial(donnees: dict, *, auteur, request=None) -> Mouveme
     cu = donnees.get("cout_unitaire_centimes")
     if cu is not None and not peut_voir_montants(auteur, request):
         raise RequeteRefusee("Saisie des coûts interdite sans droit sur les montants.")
+    if cu is None and article.prix_unitaire_indicatif_centimes is not None:
+        cu = int(article.prix_unitaire_indicatif_centimes)
 
     ref = f"INI-{timezone.localdate().strftime('%Y%m%d')}-{str(article.pk)[:4].upper()}"
     return MouvementStock.objects.create(
@@ -222,12 +224,14 @@ def creer_mouvement_manuel(donnees: dict, *, auteur, request=None) -> MouvementS
         )
 
     ref = f"MAN-{timezone.localdate().strftime('%Y%m%d')}-{str(article.pk)[:4].upper()}"
+    cu_sortie = calculer_cout_sortie_fifo(projet.pk, article.pk, quantite)
     return MouvementStock.objects.create(
         projet=projet,
         lot=None,
         article=article,
         type_mouvement=TypeMouvementStock.SORTIE,
         quantite=quantite,
+        cout_unitaire_centimes=cu_sortie,
         source=SourceMouvementStock.MANUEL,
         reference_piece=ref,
         auteur=auteur,
@@ -266,6 +270,7 @@ def expedier_transfert(donnees: dict, *, auteur, request=None) -> TransfertStock
     ref = generer_reference_stock(TransfertStock, "TRF")
     fichier = donnees.get("fichier_bon_expedition")
     empreinte = _sha256(fichier) if fichier is not None else ""
+    cu_transfert = calculer_cout_sortie_fifo(source.pk, article.pk, quantite)
 
     mvt_sortie = MouvementStock.objects.create(
         projet=source,
@@ -273,6 +278,7 @@ def expedier_transfert(donnees: dict, *, auteur, request=None) -> TransfertStock
         article=article,
         type_mouvement=TypeMouvementStock.SORTIE,
         quantite=quantite,
+        cout_unitaire_centimes=cu_transfert,
         source=SourceMouvementStock.TRANSFERT,
         reference_piece=ref,
         auteur=auteur,
@@ -306,9 +312,13 @@ def confirmer_reception_transfert(
     transfert: TransfertStock, donnees: dict, *, auteur, request=None
 ) -> TransfertStock:
     """Étape 2 du transfert inter-chantiers : crédite le chantier destinataire à l'arrivée."""
-    transfert = TransfertStock.objects.select_for_update().select_related(
-        "projet_source", "projet_destination", "article"
-    ).get(pk=transfert.pk)
+    transfert = (
+        TransfertStock.objects.select_for_update(of=("self",))
+        .select_related(
+            "projet_source", "projet_destination", "article", "mouvement_sortie"
+        )
+        .get(pk=transfert.pk)
+    )
     exiger_acces_projet_stock(auteur, transfert.projet_destination, request)
 
     if transfert.statut != StatutTransfertStock.EN_TRANSIT:
@@ -329,6 +339,16 @@ def confirmer_reception_transfert(
     fichier = donnees.get("fichier_bon_reception")
     empreinte = _sha256(fichier) if fichier is not None else ""
     now = timezone.now()
+    cu_entree = (
+        transfert.mouvement_sortie.cout_unitaire_centimes
+        if transfert.mouvement_sortie_id
+        and transfert.mouvement_sortie.cout_unitaire_centimes is not None
+        else (
+            int(transfert.article.prix_unitaire_indicatif_centimes)
+            if transfert.article.prix_unitaire_indicatif_centimes is not None
+            else None
+        )
+    )
 
     mvt_entree = MouvementStock.objects.create(
         projet=transfert.projet_destination,
@@ -336,6 +356,7 @@ def confirmer_reception_transfert(
         article=transfert.article,
         type_mouvement=TypeMouvementStock.ENTREE,
         quantite=qte_recue,
+        cout_unitaire_centimes=cu_entree,
         source=SourceMouvementStock.TRANSFERT,
         reference_piece=transfert.reference,
         auteur=auteur,

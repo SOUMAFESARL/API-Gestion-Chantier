@@ -1476,7 +1476,7 @@ def _synchroniser_stocks_et_parc_sur_approbation(journal, utilisateur) -> None:
         MobilisationEquipement,
         MouvementStock,
     )
-    from apps.stock.selectors.etat import solde_article_chantier
+    from apps.stock.selectors.etat import calculer_cout_sortie_fifo, solde_article_chantier
 
     projet = Projet.objects.select_for_update().get(pk=journal.rapport.projet_id)
     ref = reference(journal)
@@ -1516,11 +1516,13 @@ def _synchroniser_stocks_et_parc_sur_approbation(journal, utilisateur) -> None:
                     f"(disponible : {float(solde):g} {art.unite_mesure}, "
                     f"consommé : {float(total_qte):g})."
                 )
+            cu_sortie = calculer_cout_sortie_fifo(projet.pk, art.pk, total_qte)
             MouvementStock.objects.create(
                 projet=projet,
                 article=art,
                 type_mouvement=TypeMouvementStock.SORTIE,
                 quantite=total_qte,
+                cout_unitaire_centimes=cu_sortie,
                 source=SourceMouvementStock.F2,
                 reference_piece=ref,
                 auteur=utilisateur,

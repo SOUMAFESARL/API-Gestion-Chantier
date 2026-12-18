@@ -11,6 +11,7 @@
 
 from decimal import Decimal, InvalidOperation
 
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
@@ -35,13 +36,17 @@ from apps.projets.services.ms_project import (
     etat_import_ms_project,
     importer_ms_project,
 )
+from apps.projets.services.ms_project_export import exporter_ms_project_xml
 from apps.projets.services.perimetres import perimetre_de
+from apps.projets.services.planning_pdf import generer_pdf_planning_a3
 from apps.projets.services.sante_calculs import calculer_arbre, calculer_temporels_arbre
 
 __all__ = [
     "ProjetCourbeView",
     "ProjetPlanningMsProjectAnalyserView",
+    "ProjetPlanningMsProjectExporterView",
     "ProjetPlanningMsProjectImporterView",
+    "ProjetPlanningPdfA3View",
     "ProjetPlanningView",
 ]
 
@@ -545,6 +550,108 @@ class ProjetPlanningMsProjectImporterView(APIView):
             {**resultat, "planning": planning},
             status=status.HTTP_201_CREATED,
         )
+
+
+class PlanningPdfA3RequeteSerializer(serializers.Serializer):
+    elements_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        required=False,
+        allow_empty=True,
+    )
+
+
+class ProjetPlanningPdfA3View(APIView):
+    """`POST /api/v1/projets/{id}/planning/pdf-a3/` — impression planning A3 par trimestres."""
+
+    permission_classes = [IsAuthenticated, GardePermissionProjet.pour("projets.lire")]
+
+    @extend_schema(
+        summary="Exporter le planning A3 paysage par trimestres (PDF marque blanche)",
+        tags=["projets"],
+        request=PlanningPdfA3RequeteSerializer,
+        responses={
+            (200, "application/pdf"): OpenApiTypes.BINARY,
+            401: OpenApiResponse(description="Authentification requise."),
+            403: OpenApiResponse(description="Permission projets.lire requise."),
+            404: OpenApiResponse(description="Projet absent ou supprimé."),
+            422: OpenApiResponse(
+                description=(
+                    "Période supérieure à 3 ans (12 trimestres max) ou aucune tâche datée."
+                )
+            ),
+        },
+    )
+    def post(self, request, pk):
+        projet = get_object_or_404(Projet, pk=pk)
+        self.check_object_permissions(request, projet)
+        serializer = PlanningPdfA3RequeteSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        raw_ids = serializer.validated_data.get("elements_ids")
+        elements_ids = [str(uid) for uid in raw_ids] if raw_ids is not None else None
+        pdf_bytes, nom_fichier = generer_pdf_planning_a3(
+            projet,
+            request.user,
+            request,
+            elements_ids=elements_ids,
+        )
+        reponse = HttpResponse(pdf_bytes, content_type="application/pdf")
+        reponse["Content-Disposition"] = f'inline; filename="{nom_fichier}"'
+        return reponse
+
+
+class ProjetPlanningMsProjectExporterView(APIView):
+    """`GET /api/v1/projets/{id}/planning/ms-project/exporter/` — export XML MSPDI neutre."""
+
+    permission_classes = [IsAuthenticated, GardePermissionProjet.pour("projets.lire")]
+
+    @extend_schema(
+        summary="Exporter le planning au format Microsoft Project (.xml)",
+        tags=["projets"],
+        parameters=[
+            OpenApiParameter(
+                "inclure_avancement",
+                bool,
+                required=False,
+                description="Inclure le pourcentage d'avancement réel des tâches (défaut: false).",
+            ),
+            OpenApiParameter(
+                "inclure_couts",
+                bool,
+                required=False,
+                description=(
+                    "Inclure les coûts prévisionnels (ignoré si l'utilisateur n'a pas accès "
+                    "aux montants)."
+                ),
+            ),
+        ],
+        responses={
+            (200, "application/xml"): OpenApiTypes.BINARY,
+            401: OpenApiResponse(description="Authentification requise."),
+            403: OpenApiResponse(description="Permission projets.lire requise."),
+            404: OpenApiResponse(description="Projet absent ou supprimé."),
+        },
+    )
+    def get(self, request, pk):
+        projet = get_object_or_404(Projet, pk=pk)
+        self.check_object_permissions(request, projet)
+        inclure_avancement = _lire_booleen(
+            request.query_params.get("inclure_avancement"),
+            champ="inclure_avancement",
+        )
+        inclure_couts = _lire_booleen(
+            request.query_params.get("inclure_couts"),
+            champ="inclure_couts",
+        )
+        xml_bytes, nom_fichier = exporter_ms_project_xml(
+            projet,
+            request.user,
+            request,
+            inclure_avancement=inclure_avancement,
+            inclure_couts=inclure_couts,
+        )
+        reponse = HttpResponse(xml_bytes, content_type="application/xml; charset=utf-8")
+        reponse["Content-Disposition"] = f'attachment; filename="{nom_fichier}"'
+        return reponse
 
 
 class ProjetCourbeView(APIView):

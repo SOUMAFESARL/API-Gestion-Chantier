@@ -15,7 +15,9 @@ from apps.projets.views import (
     ProjetListCreateView,
     ProjetOrdreServiceView,
     ProjetPlanningMsProjectAnalyserView,
+    ProjetPlanningMsProjectExporterView,
     ProjetPlanningMsProjectImporterView,
+    ProjetPlanningPdfA3View,
     ProjetPlanningView,
     ProjetSanteApercuView,
     ProjetSanteDetailView,
@@ -391,9 +393,19 @@ urlpatterns = [
         name="projet-planning-ms-project-analyser",
     ),
     path(
+        "projets/<uuid:pk>/planning/ms-project/exporter/",
+        ProjetPlanningMsProjectExporterView.as_view(),
+        name="projet-planning-ms-project-exporter",
+    ),
+    path(
         "projets/<uuid:pk>/planning/ms-project/importer/",
         ProjetPlanningMsProjectImporterView.as_view(),
         name="projet-planning-ms-project-importer",
+    ),
+    path(
+        "projets/<uuid:pk>/planning/pdf-a3/",
+        ProjetPlanningPdfA3View.as_view(),
+        name="projet-planning-pdf-a3",
     ),
     # Santé du projet
     path(

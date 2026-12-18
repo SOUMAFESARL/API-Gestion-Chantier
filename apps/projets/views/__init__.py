@@ -57,7 +57,9 @@ from apps.projets.views.meteo import MeteoProjetView, ReferentielVillesView
 from apps.projets.views.planning import (
     ProjetCourbeView,
     ProjetPlanningMsProjectAnalyserView,
+    ProjetPlanningMsProjectExporterView,
     ProjetPlanningMsProjectImporterView,
+    ProjetPlanningPdfA3View,
     ProjetPlanningView,
 )
 from apps.projets.views.reprogrammation import (
@@ -98,7 +100,9 @@ __all__ = [
     "ProjetListCreateView",
     "ProjetOrdreServiceView",
     "ProjetPlanningMsProjectAnalyserView",
+    "ProjetPlanningMsProjectExporterView",
     "ProjetPlanningMsProjectImporterView",
+    "ProjetPlanningPdfA3View",
     "ProjetPlanningView",
     "ProjetReprogrammerView",
     "ProjetSanteApercuView",

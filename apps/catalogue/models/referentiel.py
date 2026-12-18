@@ -18,13 +18,19 @@ from django.utils.translation import gettext_lazy as _
 from apps.core.models import ModeleBase
 
 __all__ = [
+    "CATEGORIES_ENGINS_INITIALES",
     "CATEGORIES_PHOTOS_INITIALES",
+    "CORPS_ETAT_INITIALES",
+    "FAMILLES_ARTICLES_INITIALES",
     "FONCTIONS_EQUIPE_INITIALES",
     "CategorieReferentiel",
     "ReferentielPlateforme",
     "cle_comparaison",
     "code_depuis_libelle",
+    "ensemencer_categories_engins",
     "ensemencer_categories_photos",
+    "ensemencer_corps_etat",
+    "ensemencer_familles_articles",
     "ensemencer_fonctions_equipe",
 ]
 
@@ -35,6 +41,9 @@ class CategorieReferentiel(models.TextChoices):
     MODE_EXECUTION = "MODE_EXECUTION", _("Mode d'exécution")
     FONCTION_EQUIPE = "FONCTION_EQUIPE", _("Fonction / métier de chantier")
     CATEGORIE_PHOTO = "CATEGORIE_PHOTO", _("Catégorie de photo de chantier")
+    CATEGORIE_ENGIN = "CATEGORIE_ENGIN", _("Catégorie d'engin / matériel")
+    FAMILLE_ARTICLE = "FAMILLE_ARTICLE", _("Famille d'article")
+    CORPS_ETAT = "CORPS_ETAT", _("Corps d'état")
 
 
 CATEGORIES_PHOTOS_INITIALES: tuple[tuple[str, str, str], ...] = (
@@ -111,34 +120,128 @@ FONCTIONS_EQUIPE_INITIALES: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def ensemencer_fonctions_equipe(modele=None) -> None:
-    """Ensemence de façon idempotente les fonctions/métiers d'équipe plateforme."""
+CATEGORIES_ENGINS_INITIALES: tuple[tuple[str, str, str], ...] = (
+    # 1. Terrassement & Voirie
+    ("Terrassement & VRD", "PELLE_HYDRAULIQUE", "Pelle hydraulique"),
+    ("Terrassement & VRD", "CHARGEUSE", "Chargeuse"),
+    ("Terrassement & VRD", "TRACTOPELLE", "Tractopelle"),
+    ("Terrassement & VRD", "COMPACTEUR", "Compacteur"),
+    ("Terrassement & VRD", "NIVELEUSE", "Niveleuse"),
+    ("Terrassement & VRD", "BULLDOZER", "Bulldozer"),
+    # 2. Transport & Levage
+    ("Transport & Levage", "CAMION_BENNE", "Camion-benne"),
+    ("Transport & Levage", "CAMION_TOUPIE", "Camion-toupie"),
+    ("Transport & Levage", "GRUE_A_TOUR", "Grue à tour"),
+    ("Transport & Levage", "GRUE_MOBILE", "Grue mobile"),
+    ("Transport & Levage", "CHARIOT_ELEVATEUR", "Chariot élévateur"),
+    ("Transport & Levage", "NACELLE_ELEVATRICE", "Nacelle élévatrice"),
+    # 3. Béton, Énergie & Air comprimé
+    ("Béton & Énergie", "BETONNIERE", "Bétonnière"),
+    ("Béton & Énergie", "CENTRALE_BETON", "Centrale à béton"),
+    ("Béton & Énergie", "GROUPE_ELECTROGENE", "Groupe électrogène"),
+    ("Béton & Énergie", "COMPRESSEUR", "Compresseur"),
+    # 4. Outillage lourd & Support chantier
+    ("Outillage & Support", "VIBREUR_BETON", "Vibreur à béton"),
+    ("Outillage & Support", "ECHAFAUDAGE", "Échafaudage"),
+    ("Outillage & Support", "POMPE_EAU", "Pompe à eau"),
+)
+
+FAMILLES_ARTICLES_INITIALES: tuple[tuple[str, str, str], ...] = (
+    # 1. Structure & Liants
+    ("Gros œuvre & Structure", "CIMENTS_LIANTS", "Ciments & Liants"),
+    ("Gros œuvre & Structure", "GRANULATS_SABLES", "Granulats & Sables"),
+    ("Gros œuvre & Structure", "ACIERS_ARMATURES", "Aciers & Armatures"),
+    ("Gros œuvre & Structure", "BETON_PRET_EMPLOI", "Béton prêt à l'emploi"),
+    ("Gros œuvre & Structure", "BOIS_COFFRAGE", "Bois & Coffrage"),
+    ("Gros œuvre & Structure", "AGGLOS_MACONNERIE", "Agglos & Maçonnerie"),
+    # 2. Réseaux & Second œuvre
+    ("Réseaux & Second œuvre", "PLOMBERIE_ASSAINISSEMENT", "Plomberie & Assainissement"),
+    ("Réseaux & Second œuvre", "ELECTRICITE_CABLAGE", "Électricité & Câblage"),
+    ("Réseaux & Second œuvre", "CARRELAGE_REVETEMENTS", "Carrelage & Revêtements"),
+    ("Réseaux & Second œuvre", "PEINTURE_ETANCHEITE", "Peinture & Étanchéité"),
+    ("Réseaux & Second œuvre", "MENUISERIE_QUINCAILLERIE", "Menuiserie & Quincaillerie"),
+    # 3. Exploitation & Sécurité
+    ("Exploitation & Sécurité", "CARBURANT_LUBRIFIANTS", "Carburant & Lubrifiants"),
+    ("Exploitation & Sécurité", "EPI_SECURITE", "Équipements de protection (EPI)"),
+    ("Exploitation & Sécurité", "PETIT_OUTILLAGE", "Petit outillage & Consommables"),
+)
+
+CORPS_ETAT_INITIALES: tuple[tuple[str, str, str], ...] = (
+    # 1. Gros œuvre
+    ("Gros œuvre", "TERRASSEMENT_VRD", "Terrassement & VRD"),
+    ("Gros œuvre", "GROS_OEUVRE_MACONNERIE", "Gros œuvre & Maçonnerie"),
+    ("Gros œuvre", "FERRAILLAGE_BETON_ARME", "Ferraillage & Béton armé"),
+    ("Gros œuvre", "CHARPENTE_COUVERTURE", "Charpente & Couverture"),
+    ("Gros œuvre", "ETANCHEITE", "Étanchéité"),
+    # 2. Second œuvre & Lots techniques
+    ("Second œuvre & Lots techniques", "PLOMBERIE_SANITAIRE", "Plomberie & Sanitaire"),
+    ("Second œuvre & Lots techniques", "ELECTRICITE_COURANTS", "Électricité"),
+    ("Second œuvre & Lots techniques", "MENUISERIE", "Menuiserie"),
+    ("Second œuvre & Lots techniques", "CARRELAGE_REVETEMENTS", "Carrelage & Revêtements"),
+    ("Second œuvre & Lots techniques", "PEINTURE_FINITIONS", "Peinture & Finitions"),
+    ("Second œuvre & Lots techniques", "CLIMATISATION_CVC", "Climatisation & Ventilation (CVC)"),
+)
+
+
+def _ensemencer_categorie(
+    categorie: str,
+    entrees: tuple[tuple[str, str, str], ...],
+    modele=None,
+    *,
+    maj_groupe_ordre: bool = True,
+) -> None:
+    """Ensemence de façon idempotente une liste du référentiel plateforme."""
     cible = modele or ReferentielPlateforme
     gestionnaire = getattr(cible, "_base_manager", cible.objects)
-    for ordre, (groupe, code, libelle) in enumerate(FONCTIONS_EQUIPE_INITIALES, start=1):
+    for ordre, (groupe, code, libelle) in enumerate(entrees, start=1):
         entree, cree = gestionnaire.get_or_create(
-            categorie=CategorieReferentiel.FONCTION_EQUIPE,
+            categorie=categorie,
             code=code,
             supprime_le__isnull=True,
             defaults={"libelle": libelle, "groupe": groupe, "ordre": ordre},
         )
-        if not cree and (entree.groupe != groupe or entree.ordre != ordre):
+        if not cree and maj_groupe_ordre and (entree.groupe != groupe or entree.ordre != ordre):
             entree.groupe = groupe
             entree.ordre = ordre
             entree.save(update_fields=["groupe", "ordre"])
 
 
+def ensemencer_fonctions_equipe(modele=None) -> None:
+    """Ensemence de façon idempotente les fonctions/métiers d'équipe plateforme."""
+    _ensemencer_categorie(
+        CategorieReferentiel.FONCTION_EQUIPE, FONCTIONS_EQUIPE_INITIALES, modele=modele
+    )
+
+
 def ensemencer_categories_photos(modele=None) -> None:
     """Ensemence de façon idempotente les catégories de photos de chantier."""
-    cible = modele or ReferentielPlateforme
-    gestionnaire = getattr(cible, "_base_manager", cible.objects)
-    for ordre, (groupe, code, libelle) in enumerate(CATEGORIES_PHOTOS_INITIALES, start=1):
-        gestionnaire.get_or_create(
-            categorie=CategorieReferentiel.CATEGORIE_PHOTO,
-            code=code,
-            supprime_le__isnull=True,
-            defaults={"libelle": libelle, "groupe": groupe, "ordre": ordre},
-        )
+    _ensemencer_categorie(
+        CategorieReferentiel.CATEGORIE_PHOTO,
+        CATEGORIES_PHOTOS_INITIALES,
+        modele=modele,
+        maj_groupe_ordre=False,
+    )
+
+
+def ensemencer_categories_engins(modele=None) -> None:
+    """Ensemence de façon idempotente les catégories d'engins et matériel."""
+    _ensemencer_categorie(
+        CategorieReferentiel.CATEGORIE_ENGIN, CATEGORIES_ENGINS_INITIALES, modele=modele
+    )
+
+
+def ensemencer_familles_articles(modele=None) -> None:
+    """Ensemence de façon idempotente les familles d'articles de stock."""
+    _ensemencer_categorie(
+        CategorieReferentiel.FAMILLE_ARTICLE, FAMILLES_ARTICLES_INITIALES, modele=modele
+    )
+
+
+def ensemencer_corps_etat(modele=None) -> None:
+    """Ensemence de façon idempotente les corps d'état chantier."""
+    _ensemencer_categorie(
+        CategorieReferentiel.CORPS_ETAT, CORPS_ETAT_INITIALES, modele=modele
+    )
 
 
 def cle_comparaison(libelle: str) -> str:

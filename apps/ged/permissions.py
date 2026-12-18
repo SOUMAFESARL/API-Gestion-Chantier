@@ -23,42 +23,52 @@ from typing import Any
 from rest_framework import permissions
 
 from apps.core.droits import a_permission, est_administrateur, est_dg
-from apps.core.enums import CategorieDocument, RoleGlobal, RoleProjet
+from apps.core.enums import CategorieDocument, RoleGlobal, RoleProjet, StatutProjet
 from apps.core.permissions import obtenir_portee_role, obtenir_projets_ids_actifs_utilisateur
 
 __all__ = [
     "CATEGORIES_GED",
     "ORDRE_CATEGORIES_GED",
+    "STATUTS_PROJET_CLOTURES_GED",
     "PermissionDocumentParCategorie",
     "PeutConsulterGED",
     "PeutDeposerAdministratif",
     "PeutDeposerContrats",
     "PeutDeposerDivers",
+    "PeutDeposerEtudesVisas",
     "PeutDeposerPhotos",
     "PeutDeposerPlans",
     "PeutDeposerPv",
+    "PeutDeposerQualiteHse",
     "PeutDeposerRapports",
     "PeutGererPartageOuAuditGed",
     "PeutSupprimerAdministratif",
     "PeutSupprimerContrats",
     "PeutSupprimerDivers",
     "PeutSupprimerDocument",
+    "PeutSupprimerEtudesVisas",
     "PeutSupprimerPhotos",
     "PeutSupprimerPlans",
     "PeutSupprimerPv",
+    "PeutSupprimerQualiteHse",
     "PeutSupprimerRapports",
     "PeutTelechargerDocument",
     "PeutVoirAdministratif",
     "PeutVoirContrats",
     "PeutVoirDivers",
+    "PeutVoirEtudesVisas",
     "PeutVoirPhotos",
     "PeutVoirPlans",
     "PeutVoirPv",
+    "PeutVoirQualiteHse",
     "PeutVoirRapports",
     "categories_visibles_utilisateur",
     "est_administrateur_ou_cp",
     "est_gestionnaire_ged",
+    "est_projet_modifiable_ged",
     "obtenir_code_permission_categorie",
+    "peut_deposer_nouvelle_version",
+    "peut_modifier_metadonnees_document",
     "peut_partager_document",
     "peut_supprimer_document",
     "peut_telecharger_contrat_f1",
@@ -68,15 +78,30 @@ __all__ = [
 
 ORDRE_CATEGORIES_GED: tuple[str, ...] = (
     CategorieDocument.PLANS,
+    CategorieDocument.ETUDES_VISAS,
     CategorieDocument.CONTRATS,
     CategorieDocument.RAPPORTS,
     CategorieDocument.PV,
+    CategorieDocument.QUALITE_HSE,
     CategorieDocument.ADMINISTRATIF,
     CategorieDocument.PHOTOS,
     CategorieDocument.DIVERS,
 )
 
 CATEGORIES_GED: frozenset[str] = frozenset(ORDRE_CATEGORIES_GED)
+
+STATUTS_PROJET_CLOTURES_GED: frozenset[str] = frozenset(
+    {
+        StatutProjet.TERMINE,
+        StatutProjet.ARCHIVE,
+        StatutProjet.RESILIE,
+        StatutProjet.DESACTIVE,
+        "TERMINE",
+        "ARCHIVE",
+        "RESILIE",
+        "DESACTIVE",
+    }
+)
 
 _CODES_ROLES_AD_CP = frozenset(
     {RoleGlobal.ADMIN, RoleGlobal.CHEF_PROJET, "AD", "CP", "ADMIN", "CHEF_PROJET"}
@@ -188,12 +213,21 @@ def peut_telecharger_contrat_f1(user: Any, request: Any = None) -> bool:
     return a_permission(user, "ged.voir_contrats", request=request)
 
 
+def est_projet_modifiable_ged(projet: Any) -> bool:
+    """Retourne True tant que le projet n'est ni terminé, archivé, résilié ni désactivé."""
+    if projet is None:
+        return True
+    statut = str(getattr(projet, "statut", "") or "").upper()
+    return statut not in STATUTS_PROJET_CLOTURES_GED
+
+
 def peut_supprimer_document(
     user: Any,
     document: Any,
     request: Any = None,
     *,
     verifier_automatique: bool = True,
+    verifier_projet_ouvert: bool = False,
 ) -> tuple[bool, str]:
     """Applique les règles d'intégrité et d'habilitation pour la suppression d'un document."""
     if not user or not getattr(user, "is_authenticated", False):
@@ -211,6 +245,9 @@ def peut_supprimer_document(
 
     if not verifier_acces_projet_ged(user, projet_id, request=request):
         return False, "Vous n'êtes pas affecté à ce projet."
+
+    if verifier_projet_ouvert and not est_projet_modifiable_ged(projet):
+        return False, "Ce chantier est terminé ou clôturé : suppression impossible."
 
     if not est_administrateur_ou_cp(user, projet=projet):
         return (
@@ -264,6 +301,46 @@ def peut_partager_document(user: Any, document: Any, request: Any = None) -> tup
         )
 
     return True, ""
+
+
+def peut_deposer_nouvelle_version(user: Any, document: Any, request: Any = None) -> bool:
+    """Indique si l'utilisateur peut ajouter une révision v(N+1) à ce document."""
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+    if getattr(document, "est_automatique", False):
+        return False
+    projet = getattr(document, "projet", None)
+    if not est_projet_modifiable_ged(projet):
+        return False
+    projet_id = getattr(document, "projet_id", None) or getattr(projet, "pk", None)
+    if not verifier_acces_projet_ged(user, projet_id, request=request):
+        return False
+    if getattr(user, "is_superuser", False) or est_dg(user):
+        return True
+    categorie = getattr(document, "categorie", "")
+    return a_permission(
+        user, obtenir_code_permission_categorie("deposer", categorie), request=request
+    )
+
+
+def peut_modifier_metadonnees_document(user: Any, document: Any, request: Any = None) -> bool:
+    """Indique si l'utilisateur peut modifier les métadonnées (ou le classement photo F2)."""
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+    projet = getattr(document, "projet", None)
+    if not est_projet_modifiable_ged(projet):
+        return False
+    categorie = getattr(document, "categorie", "")
+    if getattr(document, "est_automatique", False) and categorie != CategorieDocument.PHOTOS:
+        return False
+    projet_id = getattr(document, "projet_id", None) or getattr(projet, "pk", None)
+    if not verifier_acces_projet_ged(user, projet_id, request=request):
+        return False
+    if getattr(user, "is_superuser", False) or est_dg(user):
+        return True
+    return a_permission(
+        user, obtenir_code_permission_categorie("deposer", categorie), request=request
+    )
 
 
 def peut_voir_historique_document(
@@ -610,3 +687,27 @@ class PeutDeposerDivers(_GardeBaseGed):
 
 class PeutSupprimerDivers(PeutSupprimerDocument):
     code_permission = "ged.supprimer_divers"
+
+
+class PeutVoirEtudesVisas(_GardeBaseGed):
+    code_permission = "ged.voir_etudes_visas"
+
+
+class PeutDeposerEtudesVisas(_GardeBaseGed):
+    code_permission = "ged.deposer_etudes_visas"
+
+
+class PeutSupprimerEtudesVisas(PeutSupprimerDocument):
+    code_permission = "ged.supprimer_etudes_visas"
+
+
+class PeutVoirQualiteHse(_GardeBaseGed):
+    code_permission = "ged.voir_qualite_hse"
+
+
+class PeutDeposerQualiteHse(_GardeBaseGed):
+    code_permission = "ged.deposer_qualite_hse"
+
+
+class PeutSupprimerQualiteHse(PeutSupprimerDocument):
+    code_permission = "ged.supprimer_qualite_hse"

@@ -5,20 +5,34 @@ from __future__ import annotations
 from typing import Any
 
 from django.db.models import Count, Prefetch, Q, QuerySet
+from django.utils import timezone
 
 from apps.core.enums import TypeSourceLiaison
 from apps.core.permissions import filtrer_queryset_par_affectations
-from apps.ged.models import Document, LiaisonDocument, VersionDocument
+from apps.ged.models import Document, LiaisonDocument, PartageDocument, VersionDocument
 from apps.ged.permissions import categories_visibles_utilisateur
+from apps.ged.selectors.stockage import calculer_usage_stockage_entreprise
 
 __all__ = [
+    "TRIS_DOCUMENTS_GED",
+    "calculer_statistiques_ged",
     "extraire_liaison_principale",
     "extraire_version_active",
     "origine_document",
     "queryset_documents_base",
     "queryset_documents_visibles",
     "sous_type_source_f1",
+    "trier_documents_queryset",
 ]
+
+TRIS_DOCUMENTS_GED: dict[str, tuple[str, ...]] = {
+    "recent": ("-est_reference", "-modifie_le", "-cree_le"),
+    "ancien": ("-est_reference", "cree_le", "nom"),
+    "nom_asc": ("nom", "-modifie_le"),
+    "nom_desc": ("-nom", "-modifie_le"),
+    "versions_desc": ("-nb_versions", "-modifie_le", "-cree_le"),
+    "categorie": ("categorie", "-est_reference", "-modifie_le"),
+}
 
 
 def queryset_documents_base(*, avec_toutes_versions: bool = False) -> QuerySet[Document]:
@@ -52,18 +66,80 @@ def queryset_documents_base(*, avec_toutes_versions: bool = False) -> QuerySet[D
             )
         )
 
+    maintenant = timezone.now()
     return (
-        Document.objects.select_related("projet", "createur")
+        Document.objects.select_related("projet", "createur", "element")
         .annotate(
             nb_versions=Count(
                 "versions",
                 filter=Q(versions__supprime_le__isnull=True),
                 distinct=True,
-            )
+            ),
+            nb_partages_actifs=Count(
+                "partages",
+                filter=Q(
+                    partages__supprime_le__isnull=True,
+                    partages__revoque=False,
+                    partages__expire_le__gt=maintenant,
+                ),
+                distinct=True,
+            ),
         )
         .prefetch_related(*prefetches)
         .order_by("-est_reference", "-modifie_le", "-cree_le")
     )
+
+
+def trier_documents_queryset(qs: QuerySet[Document], tri: str | None) -> QuerySet[Document]:
+    """Applique un tri sécurisé (liste blanche) sur les documents GED."""
+    cle = (tri or "").strip().lower()
+    if cle in TRIS_DOCUMENTS_GED:
+        return qs.order_by(*TRIS_DOCUMENTS_GED[cle])
+    return qs
+
+
+def calculer_statistiques_ged(
+    user: Any,
+    *,
+    entreprise: Any,
+    qs_filtre: QuerySet[Document],
+) -> dict[str, Any]:
+    """Retourne les compteurs par catégorie visible, totaux et usage de stockage entreprise."""
+    categories = categories_visibles_utilisateur(user)
+    par_categorie = dict.fromkeys(categories, 0)
+
+    if categories:
+        comptes = (
+            qs_filtre.order_by()
+            .values("categorie")
+            .annotate(total=Count("id"))
+        )
+        for ligne in comptes:
+            cat = str(ligne["categorie"])
+            if cat in par_categorie:
+                par_categorie[cat] = int(ligne["total"])
+
+    agregats = qs_filtre.aggregate(
+        nb_references=Count("id", filter=Q(est_reference=True)),
+        nb_automatiques=Count("id", filter=Q(est_automatique=True)),
+    )
+    maintenant = timezone.now()
+    docs_ids_qs = qs_filtre.order_by().values_list("id", flat=True)
+    nb_partages_actifs = PartageDocument.objects.filter(
+        document_id__in=docs_ids_qs,
+        supprime_le__isnull=True,
+        revoque=False,
+        expire_le__gt=maintenant,
+    ).count()
+
+    return {
+        "total": sum(par_categorie.values()),
+        "par_categorie": par_categorie,
+        "nb_references": int(agregats.get("nb_references") or 0),
+        "nb_automatiques": int(agregats.get("nb_automatiques") or 0),
+        "nb_partages_actifs": nb_partages_actifs,
+        "stockage": calculer_usage_stockage_entreprise(entreprise),
+    }
 
 
 def queryset_documents_visibles(

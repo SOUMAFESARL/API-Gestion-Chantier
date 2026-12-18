@@ -217,7 +217,8 @@ class VersionDocument(ModeleEntreprise):
                 if (
                     ext == ".dwg"
                     and self.document_id
-                    and self.document.categorie != CategorieDocument.PLANS
+                    and self.document.categorie
+                    not in (CategorieDocument.PLANS, CategorieDocument.ETUDES_VISAS)
                 ):
                     raise FormatFichierNonAutorise()
 

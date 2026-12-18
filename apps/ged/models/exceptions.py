@@ -7,7 +7,7 @@ Synthèse F6 validée par le Product Owner (12/11/2026).
 from django.utils.translation import gettext_lazy as _
 from rest_framework import status
 
-from apps.core.exceptions import ErreurMetier
+from apps.core.exceptions import ErreurConflit, ErreurMetier
 
 
 class DocumentAutomatiqueNonSupprimable(ErreurMetier):
@@ -57,7 +57,28 @@ class FormatFichierNonAutorise(ErreurMetier):
     default_detail = _(
         "Le format de fichier n'est pas autorisé. "
         "Formats autorisés dans le périmètre F6 : PDF, JPG, PNG, DOC, DOCX, XLS, XLSX, "
-        "et DWG (catégorie Plans)."
+        "et DWG (catégories Plans et Études & Visas)."
+    )
+
+
+class QuotaStockageDepasse(ErreurMetier):
+    """Le quota de stockage de l'abonnement actif est atteint ou dépassé."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+    code_metier = "quota_stockage_atteint"
+    default_detail = _(
+        "L'espace de stockage inclus dans votre abonnement est saturé (100 %). "
+        "Passez à une offre supérieure pour déposer de nouveaux documents."
+    )
+
+
+class ProjetGedLectureSeule(ErreurConflit):
+    """Le classeur documentaire d'un projet terminé ou archivé est en lecture seule."""
+
+    status_code = status.HTTP_409_CONFLICT
+    code_metier = "projet_clos_lecture_seule"
+    default_detail = _(
+        "Ce chantier est terminé ou clôturé : le classeur documentaire est en lecture seule."
     )
 
 

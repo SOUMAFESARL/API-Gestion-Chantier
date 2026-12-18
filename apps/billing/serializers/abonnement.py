@@ -30,6 +30,8 @@ class AbonnementSerializer(serializers.ModelSerializer):
     est_expire = serializers.SerializerMethodField()
     lecture_seule = serializers.SerializerMethodField()
     paiement_en_cours = serializers.SerializerMethodField()
+    stockage_utilise_octets = serializers.SerializerMethodField()
+    stockage_utilise_mo = serializers.SerializerMethodField()
 
     class Meta:
         model = Abonnement
@@ -45,6 +47,8 @@ class AbonnementSerializer(serializers.ModelSerializer):
             "lecture_seule",
             "renouvellement_auto",
             "paiement_en_cours",
+            "stockage_utilise_octets",
+            "stockage_utilise_mo",
         ]
 
     def get_est_expire(self, obj: Abonnement) -> bool:
@@ -71,3 +75,21 @@ class AbonnementSerializer(serializers.ModelSerializer):
         from apps.billing.services.paiement import PaiementAbonnementService
 
         return PaiementAbonnementService.recuperer_paiement_en_cours(obj.entreprise)
+
+    def _usage_stockage(self, obj: Abonnement) -> dict:
+        cache = getattr(self, "_cache_stockage", None)
+        if cache is None:
+            from apps.ged.selectors.stockage import calculer_usage_stockage_entreprise
+
+            cache = {}
+            self._cache_stockage = cache
+        cle = str(obj.entreprise_id)
+        if cle not in cache:
+            cache[cle] = calculer_usage_stockage_entreprise(obj.entreprise_id)
+        return cache[cle]
+
+    def get_stockage_utilise_octets(self, obj: Abonnement) -> int:
+        return int(self._usage_stockage(obj)["stockage_utilise_octets"])
+
+    def get_stockage_utilise_mo(self, obj: Abonnement) -> float:
+        return float(self._usage_stockage(obj)["stockage_utilise_mo"])

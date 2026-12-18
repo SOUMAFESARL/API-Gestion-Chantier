@@ -6,9 +6,14 @@ from apps.ged.views.documents import (
     DocumentTelechargerView,
     DocumentVersionsView,
     DocumentVersionTelechargerView,
+    StatistiquesGedView,
 )
 from apps.ged.views.historique import DocumentHistoriqueView, HistoriqueGlobalGedView
-from apps.ged.views.partages import DocumentPartagesView, PartageDetailView
+from apps.ged.views.partages import (
+    DocumentPartagesView,
+    PartageDetailView,
+    PartagesActifsListView,
+)
 from apps.ged.views.public import PartagePublicDetailView, PartagePublicTelechargerView
 
 __all__ = [
@@ -23,4 +28,6 @@ __all__ = [
     "PartageDetailView",
     "PartagePublicDetailView",
     "PartagePublicTelechargerView",
+    "PartagesActifsListView",
+    "StatistiquesGedView",
 ]

@@ -91,7 +91,7 @@ REGISTRE: dict[str, DefPermission] = {
         DefPermission("pilotage.lire", "pilotage", 1, "Tableaux de bord"),
         DefPermission("pilotage.voir_montants", "pilotage", 3, "Voir les montants financiers"),
         # F6 GED (Gestion Documentaire) — rangs séquentiels pour garantir l'ordre
-        # Générales (1-2) puis par catégorie BTP : Voir -> Déposer -> Supprimer (3-23).
+        # Générales (1-2) puis par catégorie BTP : Voir -> Déposer -> Supprimer (3-29).
         DefPermission("ged.lire", "ged", 1, "Consulter la GED"),
         DefPermission("ged.telecharger", "ged", 2, "Télécharger un document"),
         DefPermission("ged.voir_plans", "ged", 3, "Voir les plans"),
@@ -127,6 +127,18 @@ REGISTRE: dict[str, DefPermission] = {
         DefPermission("ged.voir_divers", "ged", 21, "Voir les documents divers"),
         DefPermission("ged.deposer_divers", "ged", 22, "Déposer des documents divers"),
         DefPermission("ged.supprimer_divers", "ged", 23, "Supprimer des documents divers"),
+        DefPermission("ged.voir_etudes_visas", "ged", 24, "Voir les études et visas"),
+        DefPermission("ged.deposer_etudes_visas", "ged", 25, "Déposer des études et visas"),
+        DefPermission(
+            "ged.supprimer_etudes_visas", "ged", 26, "Supprimer des études et visas"
+        ),
+        DefPermission("ged.voir_qualite_hse", "ged", 27, "Voir les documents Qualité & HSE"),
+        DefPermission(
+            "ged.deposer_qualite_hse", "ged", 28, "Déposer des documents Qualité & HSE"
+        ),
+        DefPermission(
+            "ged.supprimer_qualite_hse", "ged", 29, "Supprimer des documents Qualité & HSE"
+        ),
         # F9 Stock & Approvisionnements
         DefPermission(
             "stock.lire", "stock", 1, "Consulter le stock et les mouvements"

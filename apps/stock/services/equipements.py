@@ -7,7 +7,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from apps.core.droits import peut_voir_montants
-from apps.core.enums import StatutEquipementParc, TypeDetentionEquipement
+from apps.core.enums import StatutEquipementParc, TypeDetentionEquipement, TypeEquipementParc
 from apps.core.exceptions import ErreurConflit, ErreurMetier, RequeteRefusee
 from apps.stock.models import (
     EquipementParc,
@@ -46,6 +46,7 @@ def creer_equipement(donnees: dict, *, auteur, request=None) -> EquipementParc:
 
     return EquipementParc.objects.create(
         code=code,
+        type_equipement=donnees.get("type_equipement", TypeEquipementParc.ENGIN),
         designation=donnees["designation"].strip(),
         categorie=(donnees.get("categorie") or "").strip(),
         immatriculation_serie=(donnees.get("immatriculation_serie") or "").strip(),
@@ -75,6 +76,7 @@ def modifier_equipement(
         equipement.code = code
 
     for champ in (
+        "type_equipement",
         "designation",
         "categorie",
         "immatriculation_serie",

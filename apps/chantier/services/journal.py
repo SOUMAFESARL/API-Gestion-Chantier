@@ -406,6 +406,7 @@ def migrer_saisie_ancienne(existante: Mapping | None) -> dict:
         if not copie.get("unite"):
             copie["unite"] = u_val
         copie.setdefault("nature", "URGENT")
+        copie.setdefault("article_id", None)
         copie.setdefault("designation", "")
         copie.setdefault("observation", "")
         besoins.append(copie)
@@ -423,6 +424,8 @@ def migrer_saisie_ancienne(existante: Mapping | None) -> dict:
                 copie["heures_utilisation"] = h_val
             copie["usage"] = reste or str(util_texte)[:200]
         copie.setdefault("cle", f"eq-{idx}")
+        copie.setdefault("equipement_id", None)
+        copie.setdefault("hors_parc", False)
         copie.setdefault("designation", "")
         copie.setdefault("reference", "")
         copie.setdefault("propriete", "")
@@ -460,6 +463,7 @@ def migrer_saisie_ancienne(existante: Mapping | None) -> dict:
             copie = dict(ph)
             copie.setdefault("cle", f"ph-{idx}")
             copie.setdefault("element_id", None)
+            copie.setdefault("categorie_photo", "")
             copie.setdefault("legende", "")
             copie.setdefault("horodatage_utc", "")
             copie.setdefault("latitude", None)
@@ -670,6 +674,15 @@ def normaliser_saisie(data, *, projet, jour, utilisateur, existante=None, chemin
     for ligne in saisie["blocages"]:
         if ligne.get("blocage_id") is not None:
             ligne["blocage_id"] = str(ligne["blocage_id"])
+
+    for section in ("materiaux", "besoins"):
+        for ligne in saisie[section]:
+            if ligne.get("article_id") is not None:
+                ligne["article_id"] = str(ligne["article_id"])
+
+    for ligne in saisie["equipements"]:
+        if ligne.get("equipement_id") is not None:
+            ligne["equipement_id"] = str(ligne["equipement_id"])
 
     for ligne in saisie["previsions"]:
         aid = ligne.get("activite_id")
@@ -921,14 +934,65 @@ def valider_soumission(
             )
 
     # Règles communes aux rubriques renseignées (journée normale ou journée d'arrêt)
-    for ligne in saisie["materiaux"]:
-        exiger(
-            bool(ligne["designation"].strip())
-            and bool(ligne["unite"].strip())
-            and ligne["quantite_consommee"] is not None,
-            "materiaux",
-            "Désignation, unité et quantité consommée sont requises.",
-        )
+    if saisie["materiaux"]:
+        from decimal import Decimal
+
+        from apps.stock.models import ArticleCatalogue
+        from apps.stock.selectors.etat import solde_article_chantier
+
+        articles_ids = [
+            str(item["article_id"])
+            for item in saisie["materiaux"]
+            if item.get("article_id")
+        ]
+        articles_map = {
+            str(a.pk): a
+            for a in ArticleCatalogue.objects.filter(pk__in=articles_ids, est_actif=True)
+        }
+        cumul_materiaux: dict[str, Decimal] = {}
+        for ligne in saisie["materiaux"]:
+            art_id = str(ligne.get("article_id") or "")
+            art = articles_map.get(art_id)
+            if art is None:
+                exiger(
+                    False,
+                    "materiaux",
+                    "Sélectionner un matériau présent dans le stock du chantier.",
+                )
+                continue
+            qte = ligne["quantite_consommee"]
+            exiger(
+                qte is not None and Decimal(str(qte)) > Decimal("0"),
+                "materiaux",
+                "Indiquer une quantité consommée strictement positive (> 0).",
+            )
+            ligne["article_id"] = art_id
+            ligne["designation"] = art.designation
+            ligne["unite"] = art.unite_mesure
+            if qte is not None and Decimal(str(qte)) > Decimal("0"):
+                cumul_materiaux[art_id] = cumul_materiaux.get(art_id, Decimal("0")) + Decimal(
+                    str(qte)
+                )
+
+        for art_id, total_qte in cumul_materiaux.items():
+            art = articles_map[art_id]
+            solde = solde_article_chantier(projet.pk, art.pk)
+            if solde <= Decimal("0.000"):
+                exiger(
+                    False,
+                    "materiaux",
+                    f"« {art.designation} » n'est pas en stock sur ce chantier. "
+                    "Enregistrez d'abord une réception ou entrée dans Stocks & Approvisionnements.",
+                )
+            elif total_qte > solde:
+                exiger(
+                    False,
+                    "materiaux",
+                    f"Stock insuffisant pour « {art.designation} » "
+                    f"(disponible : {float(solde):g} {art.unite_mesure}, "
+                    f"demandé : {float(total_qte):g}).",
+                )
+
     for ligne in saisie["livraisons"]:
         exiger(
             bool(ligne["fournisseur"].strip())
@@ -944,9 +1008,80 @@ def valider_soumission(
             "livraisons",
             "Motiver une livraison partielle ou non conforme.",
         )
-    for ligne in saisie["besoins"]:
-        exiger(bool(ligne["designation"].strip()), "besoins", "La désignation est requise.")
+
+    if saisie["besoins"]:
+        from decimal import Decimal
+
+        from apps.stock.models import ArticleCatalogue
+
+        besoins_ids = [
+            str(item["article_id"])
+            for item in saisie["besoins"]
+            if item.get("article_id")
+        ]
+        besoins_articles = {
+            str(a.pk): a
+            for a in ArticleCatalogue.objects.filter(pk__in=besoins_ids, est_actif=True)
+        }
+        for ligne in saisie["besoins"]:
+            art_id = str(ligne.get("article_id") or "")
+            art = besoins_articles.get(art_id)
+            if art is None:
+                exiger(
+                    False,
+                    "besoins",
+                    "Sélectionner un article existant dans le catalogue de l'entreprise.",
+                )
+                continue
+            qte = ligne["quantite"]
+            exiger(
+                qte is not None and Decimal(str(qte)) > Decimal("0"),
+                "besoins",
+                "Indiquer une quantité demandée strictement positive (> 0).",
+            )
+            ligne["article_id"] = art_id
+            ligne["designation"] = art.designation
+            ligne["unite"] = art.unite_mesure
+
+    if saisie["equipements"]:
+        from apps.core.enums import TypeDetentionEquipement
+        from apps.stock.models import EquipementParc
+
+        eq_ids = [
+            str(item["equipement_id"])
+            for item in saisie["equipements"]
+            if item.get("equipement_id") and not item.get("hors_parc")
+        ]
+        eq_map = {
+            str(e.pk): e
+            for e in EquipementParc.objects.filter(pk__in=eq_ids, est_actif=True)
+        }
+    else:
+        eq_map = {}
+
     for ligne in saisie["equipements"]:
+        if not ligne.get("hors_parc"):
+            eq_id = str(ligne.get("equipement_id") or "")
+            eq = eq_map.get(eq_id)
+            if eq is None:
+                exiger(
+                    False,
+                    "equipements",
+                    "Sélectionner un engin/matériel du parc ou cocher « Hors parc ».",
+                )
+                continue
+            ligne["equipement_id"] = eq_id
+            ligne["hors_parc"] = False
+            ligne["designation"] = eq.designation
+            ligne["reference"] = eq.code
+            ligne["propriete"] = (
+                "ENTREPRISE"
+                if eq.type_detention == TypeDetentionEquipement.PROPRE
+                else "LOCATION"
+            )
+        else:
+            ligne["equipement_id"] = None
+
         exiger(
             bool(ligne["designation"].strip()) and bool(ligne["propriete"]) and bool(ligne["etat"]),
             "equipements",
@@ -1250,6 +1385,211 @@ def soumettre_journal(*, journal, utilisateur, data):
     return journal
 
 
+def _synchroniser_demande_appro_du_journal(journal) -> None:
+    """Crée idempotemment une DA EN_ATTENTE depuis les besoins signalés dans le journal."""
+    from decimal import Decimal
+
+    from apps.chantier.selectors.journal import reference
+    from apps.core.enums import StatutDemandeAppro
+    from apps.stock.models import (
+        ArticleCatalogue,
+        DemandeApprovisionnement,
+        LigneDemandeApprovisionnement,
+    )
+    from apps.stock.services.approvisionnements import generer_reference_stock
+
+    saisie = journal.saisie or {}
+    besoins = saisie.get("besoins") or []
+    if not besoins:
+        return
+
+    ref = reference(journal)
+    marqueur = f"[Journal {ref}]"
+    projet = journal.rapport.projet
+    if DemandeApprovisionnement.objects.filter(
+        projet=projet, observation__contains=marqueur
+    ).exists():
+        return
+
+    agregat: dict[str, dict] = {}
+    for ligne in besoins:
+        art_id = str(ligne.get("article_id") or "")
+        qte_val = ligne.get("quantite")
+        if not art_id or qte_val is None:
+            continue
+        qte = Decimal(str(qte_val))
+        if qte <= Decimal("0"):
+            continue
+        if art_id not in agregat:
+            agregat[art_id] = {"quantite": Decimal("0"), "observations": []}
+        agregat[art_id]["quantite"] += qte
+        obs = (ligne.get("observation") or "").strip()
+        if obs:
+            agregat[art_id]["observations"].append(obs)
+
+    if not agregat:
+        return
+
+    articles_map = {
+        str(a.pk): a
+        for a in ArticleCatalogue.objects.filter(pk__in=list(agregat), est_actif=True)
+    }
+    if not articles_map:
+        return
+
+    da = DemandeApprovisionnement.objects.create(
+        reference=generer_reference_stock(DemandeApprovisionnement, "DA"),
+        projet=projet,
+        emetteur=journal.rapport.auteur,
+        date_souhaitee=journal.rapport.date_rapport,
+        statut=StatutDemandeAppro.EN_ATTENTE,
+        observation=f"Besoins signalés sur le journal de chantier {marqueur}.",
+        cree_par=journal.rapport.auteur,
+    )
+    for art_id, info in agregat.items():
+        art = articles_map.get(art_id)
+        if art is None:
+            continue
+        LigneDemandeApprovisionnement.objects.create(
+            demande=da,
+            article=art,
+            quantite_demandee=info["quantite"],
+            observation=" | ".join(info["observations"])[:255],
+        )
+
+
+def _synchroniser_stocks_et_parc_sur_approbation(journal, utilisateur) -> None:
+    """Sorties de stock F2 + heures/pannes du parc engins, idempotents à l'approbation."""
+    from decimal import Decimal
+
+    from apps.chantier.selectors.journal import reference
+    from apps.core.enums import (
+        SourceMouvementStock,
+        StatutEquipementParc,
+        TypeInterventionEquipement,
+        TypeMouvementStock,
+    )
+    from apps.stock.models import (
+        ArticleCatalogue,
+        EquipementParc,
+        InterventionEquipement,
+        MobilisationEquipement,
+        MouvementStock,
+    )
+    from apps.stock.selectors.etat import solde_article_chantier
+
+    projet = Projet.objects.select_for_update().get(pk=journal.rapport.projet_id)
+    ref = reference(journal)
+    saisie = journal.saisie or {}
+
+    materiaux = saisie.get("materiaux") or []
+    if (
+        materiaux
+        and not MouvementStock.objects.filter(
+            projet=projet, source=SourceMouvementStock.F2, reference_piece=ref
+        ).exists()
+    ):
+        cumul: dict[str, Decimal] = {}
+        for ligne in materiaux:
+            art_id = str(ligne.get("article_id") or "")
+            qte_val = ligne.get("quantite_consommee")
+            if not art_id or qte_val is None:
+                continue
+            qte = Decimal(str(qte_val))
+            if qte > Decimal("0"):
+                cumul[art_id] = cumul.get(art_id, Decimal("0")) + qte
+
+        articles_map = {
+            str(a.pk): a
+            for a in ArticleCatalogue.objects.filter(pk__in=list(cumul), est_actif=True)
+        }
+        for art_id, total_qte in cumul.items():
+            art = articles_map.get(art_id)
+            if art is None:
+                raise ErreurMetier(
+                    "Un matériau déclaré dans le journal est introuvable dans le catalogue actif."
+                )
+            solde = solde_article_chantier(projet.pk, art.pk)
+            if total_qte > solde:
+                raise ErreurMetier(
+                    f"Stock insuffisant à l'approbation pour « {art.designation} » "
+                    f"(disponible : {float(solde):g} {art.unite_mesure}, "
+                    f"consommé : {float(total_qte):g})."
+                )
+            MouvementStock.objects.create(
+                projet=projet,
+                article=art,
+                type_mouvement=TypeMouvementStock.SORTIE,
+                quantite=total_qte,
+                source=SourceMouvementStock.F2,
+                reference_piece=ref,
+                auteur=utilisateur,
+                date_mouvement=timezone.now(),
+                motif=f"Consommation validée par le journal de chantier {ref}.",
+            )
+
+    photographie = dict(journal.photographie or {})
+    if not photographie.get("parc_synchronise"):
+        mobs_par_eq: dict[str, MobilisationEquipement] = {}
+        for ligne in saisie.get("equipements") or []:
+            if ligne.get("hors_parc") or not ligne.get("equipement_id"):
+                continue
+            eq = (
+                EquipementParc.objects.select_for_update()
+                .filter(pk=ligne["equipement_id"], est_actif=True)
+                .first()
+            )
+            if eq is None:
+                continue
+            eq_id = str(eq.pk)
+            heures = ligne.get("heures_utilisation")
+            if heures is not None and Decimal(str(heures)) > Decimal("0"):
+                if eq_id not in mobs_par_eq:
+                    mob = (
+                        MobilisationEquipement.objects.select_for_update()
+                        .filter(equipement=eq, projet=projet, est_active=True)
+                        .order_by("-date_debut")
+                        .first()
+                    )
+                    if mob is not None:
+                        mobs_par_eq[eq_id] = mob
+                if eq_id in mobs_par_eq:
+                    mobs_par_eq[eq_id].heures_cumulees += Decimal(str(heures))
+
+            etat = ligne.get("etat")
+            if etat in ("ENTRETIEN", "PANNE"):
+                type_int = (
+                    TypeInterventionEquipement.PANNE
+                    if etat == "PANNE"
+                    else TypeInterventionEquipement.ENTRETIEN
+                )
+                statut_cible = (
+                    StatutEquipementParc.EN_PANNE
+                    if etat == "PANNE"
+                    else StatutEquipementParc.MAINTENANCE
+                )
+                desc = (ligne.get("observation") or "").strip() or (
+                    f"Signalé dans le journal de chantier {ref}."
+                )
+                InterventionEquipement.objects.create(
+                    equipement=eq,
+                    type_intervention=type_int,
+                    date_intervention=journal.rapport.date_rapport,
+                    description=desc,
+                    auteur=journal.rapport.auteur,
+                )
+                if eq.statut != statut_cible:
+                    eq.statut = statut_cible
+                    eq.save(update_fields=["statut", "modifie_le"])
+
+        for mob in mobs_par_eq.values():
+            mob.save(update_fields=["heures_cumulees", "modifie_le"])
+
+        photographie["parc_synchronise"] = timezone.now().isoformat()
+        journal.photographie = photographie
+        journal.save(update_fields=["photographie", "modifie_le"])
+
+
 @transaction.atomic
 def signer_journal(*, journal, utilisateur, etape, commentaire="", arbitrage_conflit=""):
     """Signature de l'étape en cours (`VALIDATION` ou `APPROBATION`, avec alias `CT` / `CP`)."""
@@ -1283,6 +1623,11 @@ def signer_journal(*, journal, utilisateur, etape, commentaire="", arbitrage_con
         }
     signatures.signer(journal, utilisateur, cible_etape, commentaire)
     journal.save()
+    statut_apres = statut_journal(journal)
+    if statut_apres in ("VALIDE", "APPROUVE"):
+        _synchroniser_demande_appro_du_journal(journal)
+    if statut_apres == "APPROUVE":
+        _synchroniser_stocks_et_parc_sur_approbation(journal, utilisateur)
     tracer(
         journal,
         utilisateur,

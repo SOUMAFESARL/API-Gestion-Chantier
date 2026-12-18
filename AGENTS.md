@@ -55,13 +55,27 @@ du découpage, décision du 29/10/2026).
 | `sprint-task-lifecycle` | Dérouler une tâche de sprint, du cadrage au merge dans `develop` |
 | `django-expert-reference` | Écrire du Django/DRF conforme aux conventions de ce dépôt |
 | `revue-backend` | Relire un changement avant de le fusionner |
+| `environnement-local` | Démarrer Docker Compose local et se connecter avec le vrai compte local `PROMOTEUR` 1 an (`dg@soumafe-btp.local`) |
 
 Le frontend a les siens, construits sur le même modèle : `sprint-task-lifecycle`,
-`brancher-api` et `revue-frontend`, dans `../Application-Gestion-Chantier/.agents/skills/`.
+`brancher-api`, `revue-frontend` et `environnement-local`, dans `../Application-Gestion-Chantier/.agents/skills/`.
 
 La source est `.agents/skills/`. `.claude/skills/` en est la copie lue par
 Claude Code ; elle ne se modifie jamais à la main. Après avoir modifié un skill :
 
 ```powershell
 .\scripts\sync_skills.ps1
+```
+
+## 7. Environnement local, Docker et compte réel de test
+
+- **Docker :** Démarrer l'infrastructure locale (`PostgreSQL 16`, `Redis`, `Mailpit`) depuis la
+  racine de ce dépôt avec `docker compose up -d`. **Si Docker Desktop / le démon Docker ne
+  répond pas, demander immédiatement à l'utilisateur d'ouvrir Docker Desktop** avant de retenter.
+- **Vrai compte entreprise local (hors démo, plan maximal `PROMOTEUR` actif 1 an / 365 jours,
+  `DEBUG=True` uniquement) :** `dg@soumafe-btp.local` / `SoumafeLocal2026!` (`SOUMAFE BTP`, slug
+  `soumafe-btp`). Recréable à tout moment par :
+
+```powershell
+.\.venv\Scripts\python.exe manage.py creer_compte_local_dev
 ```

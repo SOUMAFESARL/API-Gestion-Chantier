@@ -387,6 +387,8 @@ def _archiver_dans_document(
     commentaire: str,
     document_existant: Document | None = None,
     maj_nom_si_different: bool = False,
+    categorie_photo: str = "",
+    element_id: Any = None,
     cle_regroupement_notif: str | None = None,
     notifier: bool = True,
 ) -> tuple[Document, VersionDocument, LiaisonDocument, bool]:
@@ -437,6 +439,8 @@ def _archiver_dans_document(
                 createur=createur,
                 commentaire=commentaire,
                 description=description,
+                categorie_photo=categorie_photo,
+                element_id=element_id,
             )
             est_nouvelle_version = False
 
@@ -1181,6 +1185,8 @@ def archiver_rapport_approuve(
                         description=" ".join(details_desc),
                         commentaire=legende or f"Photo rapport du {rapport.date_rapport:%d/%m/%Y}",
                         document_existant=None,
+                        categorie_photo=str(photo.get("categorie_photo") or "").strip(),
+                        element_id=photo.get("element_id"),
                         cle_regroupement_notif=cle_notif,
                         notifier=notifier,
                     )

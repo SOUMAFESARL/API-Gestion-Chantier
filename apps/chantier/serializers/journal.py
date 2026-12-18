@@ -159,6 +159,7 @@ class ActiviteSerializer(StrictSerializer):
 
 
 class MateriauSerializer(StrictSerializer):
+    article_id = s.UUIDField(required=False, allow_null=True, default=None)
     designation = texte(200)
     quantite_consommee = nombre()
     unite = texte(30)
@@ -182,6 +183,7 @@ class LivraisonSerializer(StrictSerializer):
 
 class BesoinSerializer(StrictSerializer):
     nature = s.ChoiceField(choices=["RUPTURE", "URGENT"])
+    article_id = s.UUIDField(required=False, allow_null=True, default=None)
     designation = texte(200)
     quantite = nombre()
     unite = texte(30)
@@ -190,6 +192,8 @@ class BesoinSerializer(StrictSerializer):
 
 class EquipementSerializer(StrictSerializer):
     cle = s.CharField(max_length=100, required=False, allow_blank=True, default="")
+    equipement_id = s.UUIDField(required=False, allow_null=True, default=None)
+    hors_parc = s.BooleanField(required=False, default=False)
     designation = texte(200)
     reference = texte(100)
     propriete = s.ChoiceField(
@@ -234,6 +238,7 @@ class BlocageLigneSerializer(StrictSerializer):
 class PhotoSerializer(StrictSerializer):
     cle = s.CharField(max_length=100)
     element_id = s.UUIDField(required=False, allow_null=True, default=None)
+    categorie_photo = s.CharField(max_length=150, required=False, allow_blank=True, default="")
     fichier = s.CharField(max_length=8_000_000)
     legende = texte(500)
     horodatage_utc = s.DateTimeField()

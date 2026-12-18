@@ -13,6 +13,8 @@ from apps.ged.models.exceptions import (
     DocumentAutomatiqueNonSupprimable,
     FormatFichierNonAutorise,
     PartageExpire,
+    ProjetGedLectureSeule,
+    QuotaStockageDepasse,
     SuppressionVersionInterdite,
     TailleFichierDepassee,
 )
@@ -43,6 +45,8 @@ __all__ = [
     "LiaisonDocument",
     "PartageDocument",
     "PartageExpire",
+    "ProjetGedLectureSeule",
+    "QuotaStockageDepasse",
     "SuppressionVersionInterdite",
     "TailleFichierDepassee",
     "TypeSourceDocument",

@@ -295,6 +295,14 @@ def contexte_projet(
     if equipes or cases.feuilles:
         sections.append("EQUIPES")
 
+    from apps.stock.selectors import (
+        lister_equipements_pour_journal,
+        soldes_articles_projet_et_catalogue,
+    )
+
+    stock_journal = soldes_articles_projet_et_catalogue(projet)
+    equipements_parc = lister_equipements_pour_journal(projet)
+
     return {
         "projet": {
             "id": str(projet.id),
@@ -306,7 +314,9 @@ def contexte_projet(
         "sections": sections,
         "activites": charges_activites,
         "equipes": equipes,
-        "materiaux": [],
+        "materiaux": stock_journal["materiaux"],
+        "catalogue_articles": stock_journal["catalogue_articles"],
+        "equipements_parc": equipements_parc,
         "localisation": ", ".join(filter(None, [projet.quartier, projet.ville])),
         "validateurs_nom": intervenants["VALIDATION"],
         "approbateurs_nom": intervenants["APPROBATION"],
@@ -471,6 +481,10 @@ def preparation(
     reprises = {
         "equipements": [
             {
+                "equipement_id": (
+                    str(ligne["equipement_id"]) if ligne.get("equipement_id") else None
+                ),
+                "hors_parc": bool(ligne.get("hors_parc", False)),
                 "designation": ligne.get("designation") or "",
                 "reference": ligne.get("reference") or "",
                 "propriete": ligne.get("propriete") or "",
@@ -528,7 +542,18 @@ def preparation(
         "passation_entrante": passation_entrante,
         "previsions_veille": previsions_veille,
         "blocages_ouverts": blocages_ouverts_projet(projet),
-        **{k: contexte[k] for k in ("projet", "lots", "sections", "activites", "materiaux")},
+        **{
+            k: contexte[k]
+            for k in (
+                "projet",
+                "lots",
+                "sections",
+                "activites",
+                "materiaux",
+                "catalogue_articles",
+                "equipements_parc",
+            )
+        },
         "equipes": contexte.get("equipes", []),
         "reprises": reprises,
         "conflits_equipes": conflits_equipes,

@@ -171,4 +171,7 @@ class PartagePublicTelechargerView(APIView):
             content_type=mime_type,
         )
         reponse["Cache-Control"] = "private, no-store"
+        if inline:
+            reponse["Content-Security-Policy"] = "sandbox"
+            reponse["X-Content-Type-Options"] = "nosniff"
         return reponse

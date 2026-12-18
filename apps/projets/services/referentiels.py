@@ -44,6 +44,9 @@ CATEGORIES_URL = {
     "modes-execution": CategorieReferentiel.MODE_EXECUTION,
     "fonctions-equipe": CategorieReferentiel.FONCTION_EQUIPE,
     "categories-photos": CategorieReferentiel.CATEGORIE_PHOTO,
+    "categories-engins": CategorieReferentiel.CATEGORIE_ENGIN,
+    "familles-articles": CategorieReferentiel.FAMILLE_ARTICLE,
+    "corps-etat": CategorieReferentiel.CORPS_ETAT,
 }
 
 # Les trois modes de base : le rapport journalier raisonne sur eux seuls.

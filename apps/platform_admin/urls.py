@@ -251,12 +251,12 @@ urlpatterns = [
     path("admins/roles-systeme/<uuid:pk>/", RoleSystemeDetailView.as_view(), name="admins-roles-systeme-detail"),
     # Référentiels de la plateforme (types de projet, modes d'exécution, fonctions d'équipe)
     re_path(
-        r"^admins/referentiels/(?P<categorie>types-projet|modes-execution|fonctions-equipe|categories-photos)/$",
+        r"^admins/referentiels/(?P<categorie>types-projet|modes-execution|fonctions-equipe|categories-photos|categories-engins|familles-articles|corps-etat)/$",
         ReferentielPlateformeListeView.as_view(),
         name="admins-referentiels",
     ),
     re_path(
-        r"^admins/referentiels/(?P<categorie>types-projet|modes-execution|fonctions-equipe|categories-photos)/(?P<pk>[0-9a-f-]{36})/$",
+        r"^admins/referentiels/(?P<categorie>types-projet|modes-execution|fonctions-equipe|categories-photos|categories-engins|familles-articles|corps-etat)/(?P<pk>[0-9a-f-]{36})/$",
         ReferentielPlateformeDetailView.as_view(),
         name="admins-referentiels-detail",
     ),

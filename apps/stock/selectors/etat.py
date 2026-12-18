@@ -36,6 +36,7 @@ __all__ = [
     "calculer_soldes_chantier",
     "lister_etat_stock",
     "solde_article_chantier",
+    "soldes_articles_projet_et_catalogue",
 ]
 
 
@@ -754,3 +755,41 @@ def lister_etat_stock(user, request=None) -> dict:
     if not voir_montants:
         return purger_montants_stock(charge)
     return charge
+
+
+def soldes_articles_projet_et_catalogue(projet) -> dict[str, list[dict]]:
+    """Retourne les articles en stock sur un projet (> 0) et le catalogue actif complet."""
+    articles = list(ArticleCatalogue.objects.filter(est_actif=True).order_by("designation", "code"))
+    articles_par_id = {str(a.pk): a for a in articles}
+    soldes_bruts = (
+        calculer_soldes_chantier([projet.pk], articles_par_id, voir_montants=False)
+        if articles_par_id
+        else []
+    )
+    soldes_map = {s["article_id"]: s for s in soldes_bruts}
+
+    materiaux_en_stock: list[dict] = []
+    catalogue_articles: list[dict] = []
+    for art in articles:
+        art_id = str(art.pk)
+        info = soldes_map.get(art_id)
+        solde = float(info["quantite"]) if info else 0.0
+        seuil_info = info.get("seuil_minimum") if info else None
+        seuil = float(seuil_info if seuil_info is not None else (art.seuil_alerte_defaut or 0))
+        entree = {
+            "materiau_id": art_id,
+            "code": art.code,
+            "designation": art.designation,
+            "categorie": art.categorie,
+            "unite": art.unite_mesure,
+            "stock_debut": solde,
+            "seuil_alerte": seuil,
+        }
+        catalogue_articles.append(entree)
+        if solde > 0:
+            materiaux_en_stock.append(entree)
+
+    return {
+        "materiaux": materiaux_en_stock,
+        "catalogue_articles": catalogue_articles,
+    }

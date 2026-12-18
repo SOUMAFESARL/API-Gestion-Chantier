@@ -12,6 +12,7 @@ from apps.core.enums import (
     CategorieArticle,
     StatutEquipementParc,
     TypeDetentionEquipement,
+    TypeEquipementParc,
     TypeInterventionEquipement,
     UniteMesure,
 )
@@ -359,6 +360,9 @@ class InventaireComptageSerializer(serializers.Serializer):
 
 class EquipementEcritureSerializer(serializers.Serializer):
     code = serializers.CharField(max_length=50, required=False)
+    type_equipement = serializers.ChoiceField(
+        choices=TypeEquipementParc.choices, required=False
+    )
     designation = serializers.CharField(max_length=200, required=False)
     categorie = serializers.CharField(max_length=100, required=False, allow_blank=True)
     immatriculation_serie = serializers.CharField(max_length=100, required=False, allow_blank=True)

@@ -18,7 +18,7 @@ from apps.ged.models.exceptions import DocumentAutomatiqueNonSupprimable
 class Document(ModeleEntreprise):
     """Document rattaché à un projet de construction.
 
-    Chaque document appartient à l'une des 7 catégories métier BTP.
+    Chaque document appartient à l'une des 9 catégories métier BTP.
     Un document marqué `est_automatique=True` (remonté de F1, F2 ou F9)
     est inaltérable et ne peut être supprimé par personne.
     """
@@ -36,7 +36,7 @@ class Document(ModeleEntreprise):
         choices=CategorieDocument.choices,
         db_index=True,
         help_text=_(
-            "Catégorie métier BTP (PLANS, CONTRATS, RAPPORTS, PV, ADMINISTRATIF, PHOTOS, DIVERS)."
+            "Catégorie métier BTP (PLANS, ETUDES_VISAS, CONTRATS, RAPPORTS, PV, QUALITE_HSE, ADMINISTRATIF, PHOTOS, DIVERS)."
         ),
     )
     nom = models.CharField(
@@ -49,6 +49,22 @@ class Document(ModeleEntreprise):
         blank=True,
         default="",
         help_text=_("Description facultative ou contexte du document."),
+    )
+    categorie_photo = models.CharField(
+        _("catégorie photo"),
+        max_length=150,
+        blank=True,
+        default="",
+        help_text=_("Sous-catégorie facultative pour les photos de chantier."),
+    )
+    element = models.ForeignKey(
+        "projets.Element",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="documents_ged",
+        verbose_name=_("tâche ou lot associé"),
+        db_index=True,
     )
     est_reference = models.BooleanField(
         _("document de référence"),
@@ -89,6 +105,7 @@ class Document(ModeleEntreprise):
                 name="idx_doc_ent_tri",
             ),
             models.Index(fields=["entreprise", "cree_le"], name="idx_doc_ent_cree_le"),
+            models.Index(fields=["projet", "element"], name="idx_doc_proj_element"),
             models.Index(Lower("nom"), name="idx_doc_nom_lower"),
         ]
 

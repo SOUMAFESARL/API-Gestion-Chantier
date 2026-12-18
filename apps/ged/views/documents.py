@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, OpenApiTypes, extend_schema
 from rest_framework import status
@@ -14,20 +17,25 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.audit.models import JournalAudit
+from apps.core.contexte import exiger_entreprise
 from apps.core.droits import a_permission, est_dg
 from apps.core.enums import ActionAudit
 from apps.ged.filters import DocumentFilter
 from apps.ged.models import Document, VersionDocument
 from apps.ged.permissions import (
     PermissionDocumentParCategorie,
+    PeutConsulterGED,
     PeutTelechargerDocument,
     obtenir_code_permission_categorie,
     verifier_acces_projet_ged,
 )
 from apps.ged.selectors.documents import (
+    calculer_statistiques_ged,
     extraire_version_active,
     queryset_documents_base,
     queryset_documents_visibles,
+    trier_documents_queryset,
 )
 from apps.ged.serializers.documents import (
     DocumentDepotSerializer,
@@ -38,7 +46,7 @@ from apps.ged.serializers.documents import (
     NouvelleVersionSerializer,
     VersionDocumentSerializer,
 )
-from apps.ged.services.audit import journaliser_evenement_ged
+from apps.ged.services.audit import TYPE_ENTITE_DOCUMENT_GED, journaliser_evenement_ged
 from apps.ged.services.documents import (
     ajouter_version,
     deposer_document,
@@ -54,6 +62,7 @@ __all__ = [
     "DocumentVersionTelechargerView",
     "DocumentVersionsView",
     "PaginationGed",
+    "StatistiquesGedView",
 ]
 
 TAGS = ["ged"]
@@ -62,7 +71,7 @@ TAGS = ["ged"]
 class PaginationGed(PageNumberPagination):
     """Pagination conforme au contrat frontend GED (`count`, `next`, `previous`, `results`)."""
 
-    page_size = 200
+    page_size = 25
     page_size_query_param = "taille_page"
     max_page_size = 500
 
@@ -81,12 +90,12 @@ class DocumentListCreateView(APIView):
             OpenApiParameter(
                 "categorie",
                 OpenApiTypes.STR,
-                description="Catégorie BTP (7 valeurs : PLANS, CONTRATS, RAPPORTS, PV, ADMINISTRATIF, PHOTOS, DIVERS)",
+                description="Catégorie BTP (9 valeurs)",
             ),
             OpenApiParameter(
                 "origine",
                 OpenApiTypes.STR,
-                description="MANUEL | F1_CONTRAT | F2_RAPPORT | F9_BRV",
+                description="MANUEL | F1_CONTRAT | F2_RAPPORT | F9_BRV | ETUDE_BPE",
             ),
             OpenApiParameter(
                 "est_reference", OpenApiTypes.BOOL, description="Documents épinglés uniquement"
@@ -100,13 +109,18 @@ class DocumentListCreateView(APIView):
                 "date_debut", OpenApiTypes.DATE, description="Date début ISO YYYY-MM-DD"
             ),
             OpenApiParameter("date_fin", OpenApiTypes.DATE, description="Date fin ISO YYYY-MM-DD"),
+            OpenApiParameter(
+                "tri",
+                OpenApiTypes.STR,
+                description="recent | ancien | nom_asc | nom_desc | versions_desc | categorie",
+            ),
         ],
         responses={200: DocumentGedSerializer(many=True)},
     )
     def get(self, request):
         qs = queryset_documents_visibles(request.user, request=request)
         filtre = DocumentFilter(request.query_params, queryset=qs, request=request)
-        qs_filtre = filtre.qs
+        qs_filtre = trier_documents_queryset(filtre.qs, request.query_params.get("tri"))
 
         paginator = PaginationGed()
         page = paginator.paginate_queryset(qs_filtre, request, view=self)
@@ -156,6 +170,8 @@ class DocumentListCreateView(APIView):
             est_reference=donnees["est_reference"],
             description=donnees["description"],
             commentaire=donnees["commentaire"],
+            categorie_photo=donnees.get("categorie_photo", ""),
+            element_id=donnees.get("element"),
             request=request,
         )
 
@@ -193,14 +209,23 @@ class DocumentDetailView(APIView):
             if version_active
             else "Consultation de la fiche document"
         )
-        journaliser_evenement_ged(
+        deja_consultee = JournalAudit.objects.filter(
+            entreprise_id=document.entreprise_id,
+            type_entite=TYPE_ENTITE_DOCUMENT_GED,
+            entite_id=document.pk,
             action=ActionAudit.CONSULTATION,
-            document=document,
-            utilisateur=request.user,
-            details=details,
-            request=request,
-            extra={"version": version_active.numero} if version_active else None,
-        )
+            utilisateur_id=request.user.pk,
+            horodatage__gte=timezone.now() - timedelta(minutes=5),
+        ).exists()
+        if not deja_consultee:
+            journaliser_evenement_ged(
+                action=ActionAudit.CONSULTATION,
+                document=document,
+                utilisateur=request.user,
+                details=details,
+                request=request,
+                extra={"version": version_active.numero} if version_active else None,
+            )
         return Response(
             DocumentGedDetailSerializer(document, context={"request": request}).data,
             status=status.HTTP_200_OK,
@@ -218,14 +243,19 @@ class DocumentDetailView(APIView):
         entree.is_valid(raise_exception=True)
         donnees = entree.validated_data
 
-        modifier_document(
-            document=document,
-            utilisateur=request.user,
-            est_reference=donnees.get("est_reference"),
-            nom=donnees.get("nom"),
-            description=donnees.get("description"),
-            request=request,
-        )
+        kwargs_modif = {
+            "document": document,
+            "utilisateur": request.user,
+            "est_reference": donnees.get("est_reference"),
+            "nom": donnees.get("nom"),
+            "description": donnees.get("description"),
+            "categorie_photo": donnees.get("categorie_photo"),
+            "request": request,
+        }
+        if "element" in donnees:
+            kwargs_modif["element_id"] = donnees["element"]
+
+        modifier_document(**kwargs_modif)
 
         document_maj = queryset_documents_base().get(pk=document.pk)
         return Response(
@@ -337,23 +367,63 @@ def _servir_fichier_version(
     except FileNotFoundError as exc:
         raise NotFound(_("Le fichier demandé est introuvable sur le stockage.")) from exc
 
+    inline = request.query_params.get("inline") in {"1", "true", "oui"}
     nom_fichier = version.nom_fichier_affiche or f"{document.nom}_{version.numero}"
-    journaliser_evenement_ged(
-        action=ActionAudit.TELECHARGEMENT,
-        document=document,
-        utilisateur=request.user,
-        details=f"Téléchargement {version.numero} ({nom_fichier})",
-        request=request,
-        extra={"version": version.numero, "nom_fichier": nom_fichier},
-    )
+    if not inline:
+        journaliser_evenement_ged(
+            action=ActionAudit.TELECHARGEMENT,
+            document=document,
+            utilisateur=request.user,
+            details=f"Téléchargement {version.numero} ({nom_fichier})",
+            request=request,
+            extra={"version": version.numero, "nom_fichier": nom_fichier},
+        )
     reponse = FileResponse(
         flux,
-        as_attachment=True,
+        as_attachment=not inline,
         filename=nom_fichier,
         content_type=version.mime_type or "application/octet-stream",
     )
     reponse["Cache-Control"] = "private, no-store"
+    if inline:
+        reponse["Content-Security-Policy"] = "sandbox"
+        reponse["X-Content-Type-Options"] = "nosniff"
     return reponse
+
+
+class StatistiquesGedView(APIView):
+    """`GET /api/v1/ged/statistiques/` — compteurs par catégorie, partages et jauge stockage."""
+
+    permission_classes = [IsAuthenticated, PeutConsulterGED]
+
+    @extend_schema(
+        tags=TAGS,
+        summary="Consulter les statistiques GED et l'occupation du stockage de l'entreprise",
+        parameters=[
+            OpenApiParameter("projet", OpenApiTypes.UUID, description="UUID du projet"),
+            OpenApiParameter("origine", OpenApiTypes.STR, description="Origine document"),
+            OpenApiParameter("q", OpenApiTypes.STR, description="Terme de recherche"),
+        ],
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        projet_id = (request.query_params.get("projet") or "").strip() or None
+        if projet_id:
+            projet = get_object_or_404(Projet, pk=projet_id)
+            if not verifier_acces_projet_ged(request.user, projet, request=request):
+                raise PermissionDenied(_("Vous n'êtes pas affecté à ce projet."))
+
+        params = request.query_params.copy()
+        params.pop("categorie", None)
+        qs_visibles = queryset_documents_visibles(request.user, request=request)
+        qs_filtre = DocumentFilter(params, queryset=qs_visibles, request=request).qs
+
+        stats = calculer_statistiques_ged(
+            request.user,
+            entreprise=exiger_entreprise(),
+            qs_filtre=qs_filtre,
+        )
+        return Response(stats, status=status.HTTP_200_OK)
 
 
 class DocumentTelechargerView(APIView):

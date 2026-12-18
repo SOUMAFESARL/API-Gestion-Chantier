@@ -12,6 +12,7 @@ __all__ = [
     "DocumentPartagePublicSerializer",
     "PartageCreationSerializer",
     "PartageDocumentSerializer",
+    "PartageGlobalSerializer",
 ]
 
 
@@ -24,12 +25,18 @@ class PartageCreationSerializer(serializers.Serializer):
     note = serializers.CharField(
         max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
     )
+    duree_heures = serializers.ChoiceField(
+        choices=[(24, "24 heures"), (72, "72 heures"), (168, "7 jours")],
+        required=False,
+        default=72,
+    )
 
 
 class PartageDocumentSerializer(serializers.ModelSerializer):
-    """Représentation interne d'un lien de partage externe 72 h."""
+    """Représentation interne d'un lien de partage externe temporaire."""
 
     url_publique = serializers.CharField(read_only=True)
+    est_actif = serializers.BooleanField(read_only=True)
     cree_par = serializers.SerializerMethodField()
 
     class Meta:
@@ -44,6 +51,7 @@ class PartageDocumentSerializer(serializers.ModelSerializer):
             "cree_le",
             "expire_le",
             "revoque",
+            "est_actif",
             "consultations",
         ]
         read_only_fields = fields
@@ -51,6 +59,29 @@ class PartageDocumentSerializer(serializers.ModelSerializer):
     @extend_schema_field(AuteurGedSerializer(allow_null=True))
     def get_cree_par(self, obj: PartageDocument) -> dict[str, str] | None:
         return _serialiser_auteur(obj.cree_par)
+
+
+class PartageGlobalSerializer(PartageDocumentSerializer):
+    """Représentation consolidée pour la vue transversale `GET /api/v1/ged/partages/`."""
+
+    document_id = serializers.UUIDField(read_only=True)
+    document_nom = serializers.CharField(source="document.nom", read_only=True)
+    document_categorie = serializers.CharField(source="document.categorie", read_only=True)
+    projet_id = serializers.UUIDField(source="document.projet_id", read_only=True)
+    projet_nom = serializers.CharField(source="document.projet.nom", read_only=True)
+    projet_reference = serializers.CharField(source="document.projet.reference", read_only=True)
+
+    class Meta(PartageDocumentSerializer.Meta):
+        fields = [
+            *PartageDocumentSerializer.Meta.fields,
+            "document_id",
+            "document_nom",
+            "document_categorie",
+            "projet_id",
+            "projet_nom",
+            "projet_reference",
+        ]
+        read_only_fields = fields
 
 
 class _DocumentResumePublicSerializer(serializers.Serializer):

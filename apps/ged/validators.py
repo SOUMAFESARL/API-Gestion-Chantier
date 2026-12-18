@@ -154,9 +154,13 @@ def valider_extension_fichier(nom_fichier: str, categorie: str | None = None) ->
             code="extension_non_autorisee",
         )
     if ext in EXTENSIONS_PLANS_UNIQUEMENT and categorie is not None:
-        if str(categorie).strip().upper() != CategorieDocument.PLANS:
+        cat_norm = str(categorie).strip().upper()
+        if cat_norm not in (CategorieDocument.PLANS, CategorieDocument.ETUDES_VISAS):
             raise ValidationError(
-                _("Le format AutoCAD (.dwg) est uniquement autorisé dans la catégorie Plans."),
+                _(
+                    "Le format AutoCAD (.dwg) est uniquement autorisé dans les "
+                    "catégories Plans et Études & Visas."
+                ),
                 code="extension_non_autorisee_categorie",
             )
     return ext

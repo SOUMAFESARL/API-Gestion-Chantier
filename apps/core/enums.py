@@ -457,6 +457,9 @@ class CodePermission(models.TextChoices):
     GED_VOIR_PLANS = "ged.voir_plans", "Voir les plans"
     GED_DEPOSER_PLANS = "ged.deposer_plans", "Déposer des plans"
     GED_SUPPRIMER_PLANS = "ged.supprimer_plans", "Supprimer des plans"
+    GED_VOIR_ETUDES_VISAS = "ged.voir_etudes_visas", "Voir les études et visas"
+    GED_DEPOSER_ETUDES_VISAS = "ged.deposer_etudes_visas", "Déposer des études et visas"
+    GED_SUPPRIMER_ETUDES_VISAS = "ged.supprimer_etudes_visas", "Supprimer des études et visas"
     GED_VOIR_CONTRATS = "ged.voir_contrats", "Voir les contrats"
     GED_DEPOSER_CONTRATS = "ged.deposer_contrats", "Déposer des contrats"
     GED_SUPPRIMER_CONTRATS = "ged.supprimer_contrats", "Supprimer des contrats"
@@ -466,6 +469,12 @@ class CodePermission(models.TextChoices):
     GED_VOIR_PV = "ged.voir_pv", "Voir les procès-verbaux (PV)"
     GED_DEPOSER_PV = "ged.deposer_pv", "Déposer des procès-verbaux (PV)"
     GED_SUPPRIMER_PV = "ged.supprimer_pv", "Supprimer des procès-verbaux (PV)"
+    GED_VOIR_QUALITE_HSE = "ged.voir_qualite_hse", "Voir les documents Qualité & HSE"
+    GED_DEPOSER_QUALITE_HSE = "ged.deposer_qualite_hse", "Déposer des documents Qualité & HSE"
+    GED_SUPPRIMER_QUALITE_HSE = (
+        "ged.supprimer_qualite_hse",
+        "Supprimer des documents Qualité & HSE",
+    )
     GED_VOIR_ADMINISTRATIF = "ged.voir_administratif", "Voir les documents administratifs"
     GED_DEPOSER_ADMINISTRATIF = "ged.deposer_administratif", "Déposer des documents administratifs"
     GED_SUPPRIMER_ADMINISTRATIF = (
@@ -542,12 +551,14 @@ PermissionCode = CodePermission
 # F6 — Gestion Documentaire (GED)
 # --------------------------------------------------------------------------
 class CategorieDocument(models.TextChoices):
-    """Les 7 catégories métier BTP de la gestion documentaire (F6)."""
+    """Les 9 catégories métier BTP de la gestion documentaire (F6)."""
 
     PLANS = "PLANS", "Plans"
+    ETUDES_VISAS = "ETUDES_VISAS", "Études & Visas"
     CONTRATS = "CONTRATS", "Contrats"
     RAPPORTS = "RAPPORTS", "Rapports"
     PV = "PV", "Procès-verbaux"
+    QUALITE_HSE = "QUALITE_HSE", "Qualité & Sécurité (HSE)"
     ADMINISTRATIF = "ADMINISTRATIF", "Administratif"
     PHOTOS = "PHOTOS", "Photos"
     DIVERS = "DIVERS", "Divers"
@@ -701,6 +712,13 @@ class StatutControleAchatDirect(models.TextChoices):
     A_CONTROLER = "A_CONTROLER", "À vérifier"
     CONTROLE_OK = "CONTROLE_OK", "Vérifié conforme"
     REJETE = "REJETE", "Anomalie signalée"
+
+
+class TypeEquipementParc(models.TextChoices):
+    """Nature d'un élément suivi au Parc d'engins et matériel."""
+
+    ENGIN = "ENGIN", "Engin"
+    MATERIEL = "MATERIEL", "Matériel"
 
 
 class TypeDetentionEquipement(models.TextChoices):

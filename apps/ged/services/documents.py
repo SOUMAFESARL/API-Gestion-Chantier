@@ -21,19 +21,24 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from apps.core.contexte import contexte_entreprise
-from apps.core.enums import ActionAudit, TypeEvenementNotification
+from apps.core.enums import ActionAudit, CategorieDocument, TypeEvenementNotification
+from apps.entreprises.models import Entreprise
 from apps.ged.models import Document, LiaisonDocument, PartageDocument, VersionDocument
 from apps.ged.models.exceptions import (
     DocumentAutomatiqueNonModifiable,
     DocumentAutomatiqueNonSupprimable,
     FormatFichierNonAutorise,
+    ProjetGedLectureSeule,
     TailleFichierDepassee,
 )
-from apps.ged.permissions import peut_supprimer_document
+from apps.ged.permissions import est_projet_modifiable_ged, peut_supprimer_document
+from apps.ged.selectors.stockage import verifier_quota_stockage_avant_depot
 from apps.ged.services.audit import journaliser_evenement_ged
 from apps.ged.validators import valider_fichier_ged
 
 logger = logging.getLogger(__name__)
+
+_NON_FOURNI = object()
 
 __all__ = [
     "ajouter_version",
@@ -42,6 +47,29 @@ __all__ = [
     "modifier_document",
     "supprimer_document",
 ]
+
+
+def _verifier_projet_modifiable_ged(projet: Any) -> None:
+    if not est_projet_modifiable_ged(projet):
+        raise ProjetGedLectureSeule()
+
+
+def _resoudre_element_projet(projet: Any, element_ou_id: Any):
+    if not element_ou_id:
+        return None
+    from apps.projets.models import Element
+
+    element_id = getattr(element_ou_id, "pk", element_ou_id)
+    element = Element.objects.filter(
+        pk=element_id,
+        projet=projet,
+        supprime_le__isnull=True,
+    ).first()
+    if element is None:
+        raise ValidationError(
+            {"element": _("La tâche ou le lot sélectionné n'appartient pas à ce chantier.")}
+        )
+    return element
 
 
 def _valider_fichier_avec_exceptions_metier(
@@ -146,12 +174,17 @@ def deposer_document(
     est_reference: bool = False,
     description: str = "",
     commentaire: str = "",
+    categorie_photo: str = "",
+    element_id: Any = None,
     request: Any = None,
     notifier: bool = True,
 ) -> tuple[Document, VersionDocument]:
     """Dépose un nouveau document dans le classeur GED d'un projet avec sa version initiale v1."""
     if not projet:
         raise ValidationError(_("Un projet valide est requis pour déposer un document."))
+
+    _verifier_projet_modifiable_ged(projet)
+    element = _resoudre_element_projet(projet, element_id)
 
     meta = _valider_fichier_avec_exceptions_metier(
         fichier, nom_fichier=nom, categorie=categorie
@@ -165,13 +198,25 @@ def deposer_document(
             _("Le projet sélectionné n'est rattaché à aucune entreprise valide.")
         )
 
+    cat_normalisee = categorie.upper()
+    cat_photo_propre = (
+        (categorie_photo or "").strip()[:150]
+        if cat_normalisee == CategorieDocument.PHOTOS
+        else ""
+    )
+
     with transaction.atomic():
+        Entreprise.objects.select_for_update().get(pk=entreprise.pk)
+        verifier_quota_stockage_avant_depot(entreprise, meta["taille"])
+
         document = Document.objects.create(
             entreprise=entreprise,
             projet=projet,
-            categorie=categorie.upper(),
+            categorie=cat_normalisee,
             nom=nom_final,
             description=(description or "").strip(),
+            categorie_photo=cat_photo_propre,
+            element=element,
             est_reference=bool(est_reference),
             est_automatique=False,
             createur=createur,
@@ -244,6 +289,9 @@ def ajouter_version(
     if document.est_automatique and not est_appel_systeme:
         raise DocumentAutomatiqueNonModifiable()
 
+    if not est_appel_systeme:
+        _verifier_projet_modifiable_ged(document.projet)
+
     commentaire_propre = (commentaire or "").strip()
     if exiger_commentaire and not commentaire_propre:
         raise ValidationError(
@@ -261,6 +309,9 @@ def ajouter_version(
         doc_verrouille = Document.objects.select_for_update().select_related(
             "projet", "entreprise"
         ).get(pk=document.pk)
+        if not est_appel_systeme:
+            Entreprise.objects.select_for_update().get(pk=doc_verrouille.entreprise_id)
+            verifier_quota_stockage_avant_depot(doc_verrouille.entreprise_id, meta["taille"])
 
         dernier_numero = (
             VersionDocument.tous_objets.filter(document=doc_verrouille).aggregate(
@@ -341,16 +392,26 @@ def modifier_document(
     est_reference: bool | None = None,
     nom: str | None = None,
     description: str | None = None,
+    categorie_photo: str | None = None,
+    element_id: Any = _NON_FOURNI,
     request: Any = None,
 ) -> Document:
-    """Met à jour un document GED : épinglage sur tout document, métadonnées sur manuel seul."""
-    if document.est_automatique and (nom is not None or description is not None):
-        raise DocumentAutomatiqueNonModifiable()
+    """Met à jour un document GED : épinglage, métadonnées manuelles, et classement photo F2."""
+    _verifier_projet_modifiable_ged(document.projet)
+
+    classement_fourni = categorie_photo is not None or element_id is not _NON_FOURNI
+    if document.est_automatique:
+        if nom is not None or description is not None:
+            raise DocumentAutomatiqueNonModifiable()
+        if classement_fourni and document.categorie != CategorieDocument.PHOTOS:
+            raise DocumentAutomatiqueNonModifiable()
 
     avant = {
         "est_reference": document.est_reference,
         "nom": document.nom,
         "description": document.description,
+        "categorie_photo": document.categorie_photo,
+        "element_id": str(document.element_id) if document.element_id else None,
     }
     champs_maj: list[str] = []
     epinglage_change = False
@@ -375,6 +436,27 @@ def modifier_document(
         if document.description != desc_propre:
             document.description = desc_propre
             champs_maj.append("description")
+            meta_change = True
+
+    if categorie_photo is not None:
+        cat_photo_propre = (
+            categorie_photo.strip()[:150]
+            if document.categorie == CategorieDocument.PHOTOS
+            else ""
+        )
+        if document.categorie_photo != cat_photo_propre:
+            document.categorie_photo = cat_photo_propre
+            champs_maj.append("categorie_photo")
+            meta_change = True
+
+    if element_id is not _NON_FOURNI:
+        nouvel_element = (
+            _resoudre_element_projet(document.projet, element_id) if element_id else None
+        )
+        nouvel_element_id = nouvel_element.pk if nouvel_element is not None else None
+        if document.element_id != nouvel_element_id:
+            document.element = nouvel_element
+            champs_maj.append("element")
             meta_change = True
 
     if not champs_maj:
@@ -404,8 +486,18 @@ def modifier_document(
                 document=document,
                 utilisateur=utilisateur,
                 details="Mise à jour des métadonnées du document",
-                valeur_avant={"nom": avant["nom"], "description": avant["description"]},
-                extra={"nom": document.nom, "description": document.description},
+                valeur_avant={
+                    "nom": avant["nom"],
+                    "description": avant["description"],
+                    "categorie_photo": avant["categorie_photo"],
+                    "element_id": avant["element_id"],
+                },
+                extra={
+                    "nom": document.nom,
+                    "description": document.description,
+                    "categorie_photo": document.categorie_photo,
+                    "element_id": str(document.element_id) if document.element_id else None,
+                },
                 request=request,
             )
 
@@ -422,6 +514,8 @@ def supprimer_document(
     """Supprime logiquement un document GED après contrôle d'intégrité et de droits."""
     if getattr(document, "est_automatique", False):
         raise DocumentAutomatiqueNonSupprimable()
+
+    _verifier_projet_modifiable_ged(getattr(document, "projet", None))
 
     if utilisateur is not None:
         autorise, message_rejet = peut_supprimer_document(utilisateur, document, request=request)
@@ -470,6 +564,8 @@ def creer_document_automatique(
     createur: Any = None,
     commentaire: str = "",
     description: str = "",
+    categorie_photo: str = "",
+    element_id: Any = None,
 ) -> tuple[Document, VersionDocument, LiaisonDocument]:
     """Point d'entrée pour les ponts automatiques inter-modules (F1, F2, F9)."""
     if not projet:
@@ -487,13 +583,32 @@ def creer_document_automatique(
             _("Le projet sélectionné n'est rattaché à aucune entreprise valide.")
         )
 
+    element = None
+    if element_id:
+        from apps.projets.models import Element
+
+        element = Element.objects.filter(
+            pk=element_id,
+            projet=projet,
+            supprime_le__isnull=True,
+        ).first()
+
+    cat_normalisee = categorie.upper()
+    cat_photo_propre = (
+        (categorie_photo or "").strip()[:150]
+        if cat_normalisee == CategorieDocument.PHOTOS
+        else ""
+    )
+
     with transaction.atomic():
         document = Document.objects.create(
             entreprise=entreprise,
             projet=projet,
-            categorie=categorie.upper(),
+            categorie=cat_normalisee,
             nom=nom_final,
             description=description,
+            categorie_photo=cat_photo_propre,
+            element=element,
             est_reference=False,
             est_automatique=True,
             createur=createur,

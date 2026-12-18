@@ -8,9 +8,12 @@ from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import OpenApiTypes, extend_schema_field
 from rest_framework import serializers
 
-from apps.core.enums import CategorieDocument
-from apps.ged.models import Document, VersionDocument
+from apps.core.enums import CategorieDocument, TypeSourceLiaison
+from apps.ged.models import Document, PartageDocument, VersionDocument
 from apps.ged.permissions import (
+    est_projet_modifiable_ged,
+    peut_deposer_nouvelle_version,
+    peut_modifier_metadonnees_document,
     peut_partager_document,
     peut_supprimer_document,
     peut_voir_historique_document,
@@ -89,14 +92,23 @@ class DocumentGedSerializer(serializers.ModelSerializer):
     projet_id = serializers.UUIDField(read_only=True)
     projet_nom = serializers.CharField(source="projet.nom", read_only=True)
     projet_reference = serializers.CharField(source="projet.reference", read_only=True)
+    projet_statut = serializers.CharField(source="projet.statut", read_only=True)
+    projet_modifiable = serializers.SerializerMethodField()
+    element_id = serializers.UUIDField(read_only=True, allow_null=True)
+    element_libelle = serializers.SerializerMethodField()
+    element_code = serializers.SerializerMethodField()
     origine = serializers.SerializerMethodField()
     source_liaison = serializers.SerializerMethodField()
+    est_valide_bpe = serializers.SerializerMethodField()
     version_active = serializers.SerializerMethodField()
     nombre_versions = serializers.SerializerMethodField()
+    nb_partages_actifs = serializers.SerializerMethodField()
     createur = serializers.SerializerMethodField()
     peut_partager = serializers.SerializerMethodField()
     peut_voir_historique = serializers.SerializerMethodField()
     peut_supprimer = serializers.SerializerMethodField()
+    peut_modifier_metadonnees = serializers.SerializerMethodField()
+    peut_versionner = serializers.SerializerMethodField()
 
     class Meta:
         model = Document
@@ -105,39 +117,70 @@ class DocumentGedSerializer(serializers.ModelSerializer):
             "projet_id",
             "projet_nom",
             "projet_reference",
+            "projet_statut",
+            "projet_modifiable",
             "categorie",
+            "categorie_photo",
+            "element_id",
+            "element_libelle",
+            "element_code",
             "nom",
             "description",
             "est_reference",
             "est_automatique",
+            "est_valide_bpe",
             "origine",
             "source_liaison",
             "version_active",
             "nombre_versions",
+            "nb_partages_actifs",
             "createur",
             "cree_le",
             "modifie_le",
             "peut_partager",
             "peut_voir_historique",
             "peut_supprimer",
+            "peut_modifier_metadonnees",
+            "peut_versionner",
         ]
         read_only_fields = fields
 
-    def _droits_caches(self, obj: Document) -> tuple[bool, bool, bool]:
-        """Met en cache les 3 flags SSOT par `(projet_id, categorie, est_automatique)`."""
+    def _droits_caches(self, obj: Document) -> tuple[bool, bool, bool, bool, bool]:
+        """Met en cache les flags SSOT par `(projet_id, statut, categorie, est_automatique)`."""
         request = self.context.get("request") if self.context else None
         user = getattr(request, "user", None) if request else None
         if not user or not getattr(user, "is_authenticated", False):
-            return False, False, False
+            return False, False, False, False, False
 
         cache = self.context.setdefault("_ged_droits_cache", {})
-        cle = (str(obj.projet_id), obj.categorie, bool(obj.est_automatique))
+        statut_proj = getattr(getattr(obj, "projet", None), "statut", "")
+        cle = (str(obj.projet_id), statut_proj, obj.categorie, bool(obj.est_automatique))
         if cle not in cache:
+            projet_ouvert = est_projet_modifiable_ged(getattr(obj, "projet", None))
             p_partager, _ = peut_partager_document(user, obj, request=request)
             p_hist, _ = peut_voir_historique_document(user, document=obj, request=request)
             p_suppr, _ = peut_supprimer_document(user, obj, request=request)
-            cache[cle] = (p_partager, p_hist, p_suppr)
+            p_modif = peut_modifier_metadonnees_document(user, obj, request=request)
+            p_ver = peut_deposer_nouvelle_version(user, obj, request=request)
+            cache[cle] = (
+                p_partager and projet_ouvert,
+                p_hist,
+                p_suppr and projet_ouvert,
+                p_modif,
+                p_ver,
+            )
         return cache[cle]
+
+    def get_projet_modifiable(self, obj: Document) -> bool:
+        return est_projet_modifiable_ged(getattr(obj, "projet", None))
+
+    def get_element_libelle(self, obj: Document) -> str:
+        el = getattr(obj, "element", None)
+        return el.libelle if el is not None else ""
+
+    def get_element_code(self, obj: Document) -> str:
+        el = getattr(obj, "element", None)
+        return el.code if el is not None else ""
 
     def get_origine(self, obj: Document) -> str:
         return origine_document(obj)
@@ -152,6 +195,10 @@ class DocumentGedSerializer(serializers.ModelSerializer):
             "objet_id": str(liaison.objet_id),
             "sous_type": sous_type_source_f1(obj, liaison),
         }
+
+    def get_est_valide_bpe(self, obj: Document) -> bool:
+        liaison = extraire_liaison_principale(obj)
+        return liaison is not None and liaison.type_source == TypeSourceLiaison.ETUDE_BPE
 
     @extend_schema_field(VersionDocumentSerializer(allow_null=True))
     def get_version_active(self, obj: Document) -> dict[str, Any] | None:
@@ -169,6 +216,19 @@ class DocumentGedSerializer(serializers.ModelSerializer):
             return len(versions_ord)
         return obj.nombre_versions
 
+    def get_nb_partages_actifs(self, obj: Document) -> int:
+        annote = getattr(obj, "nb_partages_actifs", None)
+        if annote is not None:
+            return int(annote)
+        from django.utils import timezone
+
+        return PartageDocument.objects.filter(
+            document=obj,
+            supprime_le__isnull=True,
+            revoque=False,
+            expire_le__gt=timezone.now(),
+        ).count()
+
     @extend_schema_field(AuteurGedSerializer(allow_null=True))
     def get_createur(self, obj: Document) -> dict[str, str] | None:
         return _serialiser_auteur(obj.createur)
@@ -181,6 +241,12 @@ class DocumentGedSerializer(serializers.ModelSerializer):
 
     def get_peut_supprimer(self, obj: Document) -> bool:
         return self._droits_caches(obj)[2]
+
+    def get_peut_modifier_metadonnees(self, obj: Document) -> bool:
+        return self._droits_caches(obj)[3]
+
+    def get_peut_versionner(self, obj: Document) -> bool:
+        return self._droits_caches(obj)[4]
 
 
 class DocumentGedDetailSerializer(DocumentGedSerializer):
@@ -226,13 +292,22 @@ class DocumentDepotSerializer(serializers.Serializer):
     commentaire = serializers.CharField(
         max_length=500, required=False, allow_blank=True, default=""
     )
+    categorie_photo = serializers.CharField(
+        max_length=150, required=False, allow_blank=True, default=""
+    )
+    element = serializers.UUIDField(required=False, allow_null=True, default=None)
     est_reference = serializers.BooleanField(required=False, default=False)
     fichier = _FichierBinaireField(required=True, allow_null=False)
 
     def to_internal_value(self, data):
-        if hasattr(data, "get") and "categorie" in data and isinstance(data.get("categorie"), str):
+        if hasattr(data, "get"):
             copie = data.copy() if hasattr(data, "copy") else dict(data)
-            copie["categorie"] = copie["categorie"].strip().upper()
+            if isinstance(copie.get("categorie"), str):
+                copie["categorie"] = copie["categorie"].strip().upper()
+            if "element" not in copie and "element_id" in copie:
+                copie["element"] = copie["element_id"] or None
+            elif copie.get("element") == "":
+                copie["element"] = None
             data = copie
         return super().to_internal_value(data)
 
@@ -245,6 +320,20 @@ class DocumentModificationSerializer(serializers.Serializer):
         max_length=255, required=False, allow_blank=False, trim_whitespace=True
     )
     description = serializers.CharField(max_length=1000, required=False, allow_blank=True)
+    categorie_photo = serializers.CharField(
+        max_length=150, required=False, allow_blank=True
+    )
+    element = serializers.UUIDField(required=False, allow_null=True)
+
+    def to_internal_value(self, data):
+        if hasattr(data, "get"):
+            copie = data.copy() if hasattr(data, "copy") else dict(data)
+            if "element" not in copie and "element_id" in copie:
+                copie["element"] = copie["element_id"] or None
+            elif copie.get("element") == "":
+                copie["element"] = None
+            data = copie
+        return super().to_internal_value(data)
 
 
 class DocumentSuppressionSerializer(serializers.Serializer):

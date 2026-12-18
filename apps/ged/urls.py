@@ -14,12 +14,15 @@ from apps.ged.views import (
     PartageDetailView,
     PartagePublicDetailView,
     PartagePublicTelechargerView,
+    PartagesActifsListView,
+    StatistiquesGedView,
 )
 
 app_name = "ged"
 
 urlpatterns = [
-    # Classeur GED authentifié (tâches 3.3, 3.6, 3.8, 3.11)
+    # Classeur GED authentifié (tâches 3.3, 3.6, 3.8, 3.11 + Sprint 6 F6)
+    path("ged/statistiques/", StatistiquesGedView.as_view(), name="ged-statistiques"),
     path("ged/documents/", DocumentListCreateView.as_view(), name="document-list"),
     path("ged/documents/<uuid:pk>/", DocumentDetailView.as_view(), name="document-detail"),
     path(
@@ -47,7 +50,12 @@ urlpatterns = [
         HistoriqueGlobalGedView.as_view(),
         name="historique-global",
     ),
-    # Partage externe temporaire 72 h (tâche 3.9)
+    # Partage externe temporaire (24 h, 72 h, 7 j)
+    path(
+        "ged/partages/",
+        PartagesActifsListView.as_view(),
+        name="partage-list",
+    ),
     path(
         "ged/documents/<uuid:pk>/partages/",
         DocumentPartagesView.as_view(),

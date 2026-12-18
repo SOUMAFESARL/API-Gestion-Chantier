@@ -26,13 +26,21 @@ from apps.core.contexte import contexte_entreprise, portee_plateforme
 from apps.core.enums import ActionAudit
 from apps.core.modules_actifs import codes_modules_actifs
 from apps.ged.models import DUREE_PARTAGE_HEURES, Document, PartageDocument, VersionDocument
-from apps.ged.models.exceptions import PartageExpire
-from apps.ged.permissions import peut_partager_document
+from apps.ged.models.exceptions import PartageExpire, ProjetGedLectureSeule
+from apps.ged.permissions import (
+    categories_visibles_utilisateur,
+    est_projet_modifiable_ged,
+    peut_partager_document,
+)
 from apps.ged.services.audit import journaliser_evenement_ged
 
+DUREES_PARTAGE_AUTORISEES: tuple[int, ...] = (24, 72, 168)
+
 __all__ = [
+    "DUREES_PARTAGE_AUTORISEES",
     "creer_partage_document",
     "enregistrer_telechargement_partage_public",
+    "lister_partages_accessibles",
     "ouvrir_partage_public",
     "revoquer_partage_document",
 ]
@@ -44,16 +52,24 @@ def creer_partage_document(
     utilisateur: Any,
     destinataire: str = "",
     note: str = "",
+    duree_heures: int = DUREE_PARTAGE_HEURES,
     request: Any = None,
 ) -> PartageDocument:
-    """Crée un lien de partage externe expirant exactement dans 72 heures."""
+    """Crée un lien de partage externe temporaire (24 h, 72 h par défaut ou 7 jours)."""
     autorise, motif = peut_partager_document(utilisateur, document, request=request)
     if not autorise:
         raise PermissionDenied(motif)
 
+    if not est_projet_modifiable_ged(getattr(document, "projet", None)):
+        raise ProjetGedLectureSeule()
+
+    duree_propre = int(duree_heures or DUREE_PARTAGE_HEURES)
+    if duree_propre not in DUREES_PARTAGE_AUTORISEES:
+        duree_propre = DUREE_PARTAGE_HEURES
+
     destinataire_propre = (destinataire or "").strip()[:150]
     note_propre = (note or "").strip()[:500]
-    echeance = timezone.now() + timedelta(hours=DUREE_PARTAGE_HEURES)
+    echeance = timezone.now() + timedelta(hours=duree_propre)
 
     with transaction.atomic():
         partage = PartageDocument.objects.create(
@@ -65,9 +81,9 @@ def creer_partage_document(
             cree_par=utilisateur,
         )
         details = (
-            f"Lien de partage externe 72 h créé pour « {destinataire_propre} »"
+            f"Lien de partage externe {duree_propre} h créé pour « {destinataire_propre} »"
             if destinataire_propre
-            else "Lien de partage externe 72 h créé"
+            else f"Lien de partage externe {duree_propre} h créé"
         )
         journaliser_evenement_ged(
             action=ActionAudit.PARTAGE,
@@ -78,11 +94,57 @@ def creer_partage_document(
             extra={
                 "partage_id": str(partage.pk),
                 "destinataire": destinataire_propre,
+                "duree_heures": duree_propre,
                 "expire_le": echeance.isoformat(),
             },
         )
 
     return partage
+
+
+def lister_partages_accessibles(
+    *,
+    user: Any,
+    projet_id: str | None = None,
+    statut_filtre: str = "ACTIF",
+    request: Any = None,
+):
+    """Retourne les liens de partage externes visibles par un profil gestionnaire (AD/DG/DO/CP)."""
+    from apps.core.droits import est_dg
+    from apps.core.permissions import filtrer_queryset_par_affectations
+
+    qs = PartageDocument.objects.select_related(
+        "document",
+        "document__projet",
+        "cree_par",
+    ).filter(
+        supprime_le__isnull=True,
+        document__supprime_le__isnull=True,
+    )
+
+    if projet_id:
+        qs = qs.filter(document__projet_id=projet_id)
+    else:
+        qs = filtrer_queryset_par_affectations(
+            qs, user, champ_projet="document__projet_id", request=request
+        )
+
+    if not (getattr(user, "is_superuser", False) or est_dg(user)):
+        categories = categories_visibles_utilisateur(user, request=request)
+        if not categories:
+            return PartageDocument.objects.none()
+        qs = qs.filter(document__categorie__in=categories)
+
+    maintenant = timezone.now()
+    statut_norm = (statut_filtre or "ACTIF").strip().upper()
+    if statut_norm == "ACTIF":
+        qs = qs.filter(revoque=False, expire_le__gt=maintenant)
+    elif statut_norm == "REVOQUE":
+        qs = qs.filter(revoque=True)
+    elif statut_norm == "EXPIRE":
+        qs = qs.filter(revoque=False, expire_le__lte=maintenant)
+
+    return qs.order_by("-cree_le")
 
 
 def revoquer_partage_document(

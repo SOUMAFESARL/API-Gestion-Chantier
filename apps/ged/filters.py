@@ -19,7 +19,9 @@ class DocumentFilter(django_filters.FilterSet):
     """
 
     projet = django_filters.UUIDFilter(field_name="projet_id")
+    element = django_filters.UUIDFilter(field_name="element_id")
     categorie = django_filters.CharFilter(method="filtrer_categorie")
+    categorie_photo = django_filters.CharFilter(field_name="categorie_photo", lookup_expr="iexact")
     origine = django_filters.CharFilter(method="filtrer_origine")
     est_reference = django_filters.BooleanFilter(field_name="est_reference")
     q = django_filters.CharFilter(method="filtrer_recherche")
@@ -30,7 +32,9 @@ class DocumentFilter(django_filters.FilterSet):
         model = Document
         fields = [
             "projet",
+            "element",
             "categorie",
+            "categorie_photo",
             "origine",
             "est_reference",
             "q",

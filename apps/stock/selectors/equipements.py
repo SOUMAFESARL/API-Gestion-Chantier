@@ -5,10 +5,11 @@ from __future__ import annotations
 from django.utils import timezone
 
 from apps.core.droits import peut_voir_montants
+from apps.core.enums import TypeDetentionEquipement
 from apps.core.purger_montants import purger_montants_stock
 from apps.stock.models import EquipementParc
 
-__all__ = ["lister_equipements", "representer_equipement"]
+__all__ = ["lister_equipements", "lister_equipements_pour_journal", "representer_equipement"]
 
 
 def representer_equipement(equipement: EquipementParc, *, voir_montants: bool) -> dict:
@@ -69,6 +70,7 @@ def representer_equipement(equipement: EquipementParc, *, voir_montants: bool) -
         "id": str(equipement.pk),
         "code": equipement.code,
         "designation": equipement.designation,
+        "type_equipement": equipement.type_equipement,
         "categorie": equipement.categorie,
         "immatriculation_serie": equipement.immatriculation_serie,
         "type_detention": equipement.type_detention,
@@ -111,3 +113,33 @@ def lister_equipements(user, request=None) -> dict:
     )
     items = [representer_equipement(eq, voir_montants=voir_montants) for eq in qs]
     return {"peut_voir_montants": voir_montants, "results": items}
+
+
+def lister_equipements_pour_journal(projet) -> list[dict]:
+    """Retourne les engins et matériels actifs du parc triés pour la saisie du journal."""
+    qs = (
+        EquipementParc.objects.filter(est_actif=True)
+        .select_related("projet_actuel")
+        .order_by("designation", "code")
+    )
+    items = [
+        {
+            "equipement_id": str(eq.pk),
+            "code": eq.code,
+            "designation": eq.designation,
+            "type_equipement": eq.type_equipement,
+            "categorie": eq.categorie,
+            "propriete": (
+                "ENTREPRISE"
+                if eq.type_detention == TypeDetentionEquipement.PROPRE
+                else "LOCATION"
+            ),
+            "statut": eq.statut,
+            "projet_actuel_id": str(eq.projet_actuel_id) if eq.projet_actuel_id else None,
+            "projet_actuel_nom": eq.projet_actuel.nom if eq.projet_actuel_id else "",
+            "est_affecte_ici": eq.projet_actuel_id == projet.pk,
+        }
+        for eq in qs
+    ]
+    items.sort(key=lambda x: (not x["est_affecte_ici"], x["designation"].lower(), x["code"]))
+    return items

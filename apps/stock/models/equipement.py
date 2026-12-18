@@ -8,6 +8,7 @@ from django.utils.translation import gettext_lazy as _
 from apps.core.enums import (
     StatutEquipementParc,
     TypeDetentionEquipement,
+    TypeEquipementParc,
     TypeInterventionEquipement,
 )
 from apps.core.fields import MontantField
@@ -25,6 +26,13 @@ class EquipementParc(ModeleEntreprise):
 
     code = models.CharField(_("code parc"), max_length=50, db_index=True)
     designation = models.CharField(_("désignation"), max_length=200)
+    type_equipement = models.CharField(
+        _("nature"),
+        max_length=15,
+        choices=TypeEquipementParc.choices,
+        default=TypeEquipementParc.ENGIN,
+        db_index=True,
+    )
     categorie = models.CharField(_("catégorie d'engin"), max_length=100, blank=True, default="")
     immatriculation_serie = models.CharField(
         _("immatriculation / n° de série"), max_length=100, blank=True, default=""
@@ -78,6 +86,7 @@ class EquipementParc(ModeleEntreprise):
         indexes = [
             models.Index(fields=["entreprise", "statut"]),
             models.Index(fields=["entreprise", "type_detention"]),
+            models.Index(fields=["entreprise", "type_equipement"]),
         ]
         constraints = [
             models.UniqueConstraint(

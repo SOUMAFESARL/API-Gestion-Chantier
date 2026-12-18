@@ -1052,7 +1052,7 @@ def _analyser_interne(
                     _(
                         "%(nb)d tâche(s) portent un avancement dans MS Project "
                         "(PercentComplete > 0) : ces valeurs ne sont pas importées "
-                        "(l'avancement démarre à 0 %% dans CCD Digital)."
+                        "(l'avancement démarre à 0 %% dans l'application)."
                     )
                 )
                 % {"nb": nb_avancement},

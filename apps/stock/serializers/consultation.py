@@ -13,6 +13,12 @@ class FiltresStockSerializer(serializers.Serializer):
     article_id = serializers.UUIDField(required=False)
 
 
+class TrancheValorisationSerializer(serializers.Serializer):
+    quantite = serializers.FloatField()
+    cout_unitaire_centimes = serializers.IntegerField(allow_null=True)
+    valorisation_centimes = serializers.IntegerField()
+
+
 class SoldeStockSerializer(serializers.Serializer):
     projet_id = serializers.UUIDField()
     projet_nom = serializers.CharField()
@@ -25,6 +31,7 @@ class SoldeStockSerializer(serializers.Serializer):
     en_rupture = serializers.BooleanField()
     cout_unitaire_centimes = serializers.IntegerField(required=False, allow_null=True)
     valorisation_centimes = serializers.IntegerField(required=False)
+    tranches_valorisation = TrancheValorisationSerializer(many=True, required=False)
 
 
 class RuptureStockSerializer(serializers.Serializer):

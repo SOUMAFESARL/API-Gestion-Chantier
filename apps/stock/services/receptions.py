@@ -146,6 +146,8 @@ def _finaliser_si_pret(reception: ReceptionChantier, auteur) -> None:
             if ligne.ligne_bon_commande_id
             else None
         )
+        if cu is None and ligne.article.prix_unitaire_indicatif_centimes is not None:
+            cu = int(ligne.article.prix_unitaire_indicatif_centimes)
         MouvementStock.objects.create(
             projet=reception.bon_commande.projet,
             lot=None,

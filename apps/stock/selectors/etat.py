@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.utils import timezone
 
 from apps.core.droits import peut_voir_montants
 from apps.core.enums import (
+    SourceMouvementStock,
     StatutBonCommande,
     StatutDemandeAppro,
     StatutTransfertStock,
+    TypeMouvementStock,
 )
 from apps.core.purger_montants import purger_montants_stock
 from apps.entreprises.selectors import entreprise_courante
@@ -33,6 +35,8 @@ from apps.tiers.models import ArticleFournisseur
 
 __all__ = [
     "calculer_alertes_ruptures",
+    "calculer_cout_entree_inventaire",
+    "calculer_cout_sortie_fifo",
     "calculer_soldes_chantier",
     "lister_etat_stock",
     "solde_article_chantier",
@@ -68,54 +72,304 @@ def solde_article_chantier(projet_id, article_id) -> Decimal:
     return total
 
 
+def _arrondir_centimes(valeur: Decimal) -> int:
+    return int(valeur.to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def _charger_couts_brv_secours(projets_ids: list) -> dict[tuple[str, str], int]:
+    """Associe chaque couple `(numero_brv, article_id)` au prix de la ligne de commande."""
+    couts_brv: dict[tuple[str, str], int] = {}
+    receptions = (
+        ReceptionChantier.objects.filter(
+            bon_commande__projet_id__in=projets_ids,
+            flag_workflow_valide=True,
+            flag_justificatif_present=True,
+        )
+        .exclude(numero_brv="")
+        .prefetch_related("lignes__ligne_bon_commande")
+    )
+    for rec in receptions:
+        for lig in rec.lignes.all():
+            if (
+                lig.supprime_le is None
+                and lig.ligne_bon_commande_id
+                and lig.ligne_bon_commande.prix_unitaire_centimes is not None
+            ):
+                couts_brv[(rec.numero_brv, str(lig.article_id))] = int(
+                    lig.ligne_bon_commande.prix_unitaire_centimes
+                )
+    return couts_brv
+
+
+def _cout_moyen_lots(lots: list[dict], article) -> int | None:
+    """Calcule le coût unitaire moyen pondéré des lots en stock (ou indicatif catalogue)."""
+    total_centimes = Decimal("0")
+    qte_valorisee = Decimal("0.000")
+    indicatif = (
+        int(article.prix_unitaire_indicatif_centimes)
+        if article is not None and article.prix_unitaire_indicatif_centimes is not None
+        else None
+    )
+    for lot in lots:
+        qte = lot["qte"]
+        if qte <= Decimal("0"):
+            continue
+        cu = lot["cu"] if lot["cu"] is not None else indicatif
+        if cu is not None:
+            total_centimes += qte * Decimal(cu)
+            qte_valorisee += qte
+    if qte_valorisee > Decimal("0"):
+        return _arrondir_centimes(total_centimes / qte_valorisee)
+    return None
+
+
+def _resoudre_cout_entree(
+    mouvement,
+    article,
+    brv_couts: dict[tuple[str, str], int],
+    couts_calcules: dict[str, int],
+    lots_existants: list[dict],
+    dernier_cu: int | None,
+) -> int | None:
+    """Détermine le coût unitaire historique d'une entrée (jamais réécrit a posteriori)."""
+    if mouvement.cout_unitaire_centimes is not None:
+        return int(mouvement.cout_unitaire_centimes)
+    if mouvement.source == SourceMouvementStock.BRV and mouvement.reference_piece:
+        cu_brv = brv_couts.get((mouvement.reference_piece, str(mouvement.article_id)))
+        if cu_brv is not None:
+            return cu_brv
+    if mouvement.source == SourceMouvementStock.TRANSFERT:
+        transfert_cible = getattr(mouvement, "transfert_entree_cible", None)
+        if transfert_cible is not None and transfert_cible.mouvement_sortie_id:
+            mvt_sortie = transfert_cible.mouvement_sortie
+            if mvt_sortie.cout_unitaire_centimes is not None:
+                return int(mvt_sortie.cout_unitaire_centimes)
+            cu_calc = couts_calcules.get(str(mvt_sortie.pk))
+            if cu_calc is not None:
+                return cu_calc
+    if mouvement.mouvement_parent_id:
+        cu_parent = couts_calcules.get(str(mouvement.mouvement_parent_id))
+        if cu_parent is not None:
+            return cu_parent
+        if (
+            mouvement.mouvement_parent is not None
+            and mouvement.mouvement_parent.cout_unitaire_centimes is not None
+        ):
+            return int(mouvement.mouvement_parent.cout_unitaire_centimes)
+    if mouvement.type_mouvement == TypeMouvementStock.INVENTAIRE:
+        cu_moy = _cout_moyen_lots(lots_existants, article)
+        if cu_moy is not None:
+            return cu_moy
+        if dernier_cu is not None:
+            return dernier_cu
+    if article is not None and article.prix_unitaire_indicatif_centimes is not None:
+        return int(article.prix_unitaire_indicatif_centimes)
+    return None
+
+
+def _consommer_lots_fifo(
+    lots: list[dict], quantite_a_sortir: Decimal
+) -> tuple[Decimal, int | None]:
+    """Déstocke d'abord les lots les plus anciens (ordre chronologique) et renvoie le coût moyen."""
+    a_sortir = quantite_a_sortir
+    centimes_sortis = Decimal("0")
+    qte_valorisee = Decimal("0.000")
+    while a_sortir > Decimal("0") and lots:
+        lot = lots[0]
+        prise = min(lot["qte"], a_sortir)
+        if lot["cu"] is not None:
+            centimes_sortis += prise * Decimal(lot["cu"])
+            qte_valorisee += prise
+        a_sortir -= prise
+        lot["qte"] -= prise
+        if lot["qte"] <= Decimal("0"):
+            lots.pop(0)
+    cu_sortie = (
+        _arrondir_centimes(centimes_sortis / qte_valorisee)
+        if qte_valorisee > Decimal("0")
+        else None
+    )
+    return a_sortir, cu_sortie
+
+
+def _rejouer_lots_fifo(
+    projets_ids: list,
+    articles_par_id: dict,
+    *,
+    charger_couts: bool,
+    article_id=None,
+) -> tuple[dict[tuple[str, str], dict], dict[str, str]]:
+    """Rejoue les mouvements par ordre chronologique et maintient la file des lots par couple."""
+    qs = MouvementStock.objects.filter(projet_id__in=projets_ids)
+    if article_id is not None:
+        qs = qs.filter(article_id=article_id)
+    mouvements = qs.select_related(
+        "projet",
+        "article",
+        "mouvement_parent",
+        "transfert_entree_cible__mouvement_sortie",
+    ).order_by("date_mouvement", "cree_le", "pk")
+
+    brv_couts = _charger_couts_brv_secours(projets_ids) if charger_couts else {}
+    couts_calcules: dict[str, int] = {}
+    etats: dict[tuple[str, str], dict] = defaultdict(
+        lambda: {"lots": [], "dette": Decimal("0.000"), "dernier_cu": None}
+    )
+    projets_noms: dict[str, str] = {}
+
+    for m in mouvements:
+        cle = (str(m.projet_id), str(m.article_id))
+        projets_noms[str(m.projet_id)] = m.projet.nom
+        state = etats[cle]
+        qte_signee = m.quantite_signee
+        article = articles_par_id.get(str(m.article_id)) or m.article
+
+        if qte_signee > Decimal("0"):
+            cu = (
+                _resoudre_cout_entree(
+                    m,
+                    article,
+                    brv_couts,
+                    couts_calcules,
+                    state["lots"],
+                    state["dernier_cu"],
+                )
+                if charger_couts
+                else None
+            )
+            if cu is not None:
+                state["dernier_cu"] = cu
+                couts_calcules[str(m.pk)] = cu
+            q_ajout = qte_signee
+            if state["dette"] > Decimal("0"):
+                comp = min(state["dette"], q_ajout)
+                state["dette"] -= comp
+                q_ajout -= comp
+            if q_ajout > Decimal("0"):
+                state["lots"].append({"qte": q_ajout, "cu": cu})
+        elif qte_signee < Decimal("0"):
+            a_sortir, cu_sortie = _consommer_lots_fifo(state["lots"], abs(qte_signee))
+            if a_sortir > Decimal("0"):
+                state["dette"] += a_sortir
+            if cu_sortie is not None:
+                couts_calcules[str(m.pk)] = cu_sortie
+
+    return etats, projets_noms
+
+
+def _fusionner_tranches_fifo(
+    lots: list[dict], article, dernier_cu: int | None, qte_totale: Decimal
+) -> tuple[int | None, int, list[dict]]:
+    """Regroupe les tranches consécutives de même coût unitaire et valorise le stock restant."""
+    indicatif = (
+        int(article.prix_unitaire_indicatif_centimes)
+        if article is not None and article.prix_unitaire_indicatif_centimes is not None
+        else None
+    )
+    if qte_totale <= Decimal("0"):
+        return dernier_cu if dernier_cu is not None else indicatif, 0, []
+
+    tranches_brutes: list[dict] = []
+    for lot in lots:
+        q = lot["qte"]
+        if q <= Decimal("0"):
+            continue
+        cu_eff = lot["cu"] if lot["cu"] is not None else indicatif
+        if tranches_brutes and tranches_brutes[-1]["cout_unitaire_centimes"] == cu_eff:
+            tranches_brutes[-1]["_qte"] += q
+        else:
+            tranches_brutes.append({"_qte": q, "cout_unitaire_centimes": cu_eff})
+
+    total_centimes = Decimal("0")
+    qte_valorisee = Decimal("0.000")
+    tranches_sortie: list[dict] = []
+    for tr in tranches_brutes:
+        q_tr = tr["_qte"]
+        cu_tr = tr["cout_unitaire_centimes"]
+        if cu_tr is not None:
+            val_tr = q_tr * Decimal(cu_tr)
+            total_centimes += val_tr
+            qte_valorisee += q_tr
+            tranches_sortie.append(
+                {
+                    "quantite": float(q_tr),
+                    "cout_unitaire_centimes": cu_tr,
+                    "valorisation_centimes": _arrondir_centimes(val_tr),
+                }
+            )
+
+    if qte_valorisee > Decimal("0"):
+        cu_moyen = _arrondir_centimes(total_centimes / qte_valorisee)
+        return cu_moyen, _arrondir_centimes(total_centimes), tranches_sortie
+    return None, 0, []
+
+
+def calculer_cout_sortie_fifo(projet_id, article_id, quantite: Decimal) -> int | None:
+    """Calcule le coût unitaire pondéré d'une sortie selon les plus anciens lots en stock."""
+    qte = Decimal(str(quantite))
+    if qte <= Decimal("0"):
+        return None
+    article = ArticleCatalogue.objects.filter(pk=article_id).first()
+    articles_par_id = {str(article_id): article} if article is not None else {}
+    etats, _ = _rejouer_lots_fifo(
+        [projet_id], articles_par_id, charger_couts=True, article_id=article_id
+    )
+    state = etats.get((str(projet_id), str(article_id)))
+    if not state or not state["lots"]:
+        return (
+            int(article.prix_unitaire_indicatif_centimes)
+            if article is not None and article.prix_unitaire_indicatif_centimes is not None
+            else None
+        )
+    lots_copie = [{"qte": lot["qte"], "cu": lot["cu"]} for lot in state["lots"]]
+    _, cu_sortie = _consommer_lots_fifo(lots_copie, qte)
+    if cu_sortie is not None:
+        return cu_sortie
+    return (
+        int(article.prix_unitaire_indicatif_centimes)
+        if article is not None and article.prix_unitaire_indicatif_centimes is not None
+        else None
+    )
+
+
+def calculer_cout_entree_inventaire(projet_id, article_id) -> int | None:
+    """Détermine le coût unitaire d'un surplus d'inventaire (moyenne des lots ou dernier connu)."""
+    article = ArticleCatalogue.objects.filter(pk=article_id).first()
+    articles_par_id = {str(article_id): article} if article is not None else {}
+    etats, _ = _rejouer_lots_fifo(
+        [projet_id], articles_par_id, charger_couts=True, article_id=article_id
+    )
+    state = etats.get((str(projet_id), str(article_id)))
+    if state:
+        cu_moy = _cout_moyen_lots(state["lots"], article)
+        if cu_moy is not None:
+            return cu_moy
+        if state["dernier_cu"] is not None:
+            return state["dernier_cu"]
+    return (
+        int(article.prix_unitaire_indicatif_centimes)
+        if article is not None and article.prix_unitaire_indicatif_centimes is not None
+        else None
+    )
+
+
 def calculer_soldes_chantier(
     projets_ids: list,
     articles_par_id: dict,
     *,
     voir_montants: bool,
 ) -> list[dict]:
-    """Calcule le solde physique, le seuil et la valorisation par `(projet, article)`."""
+    """Calcule le solde physique, le seuil et la valorisation par couple projet/article."""
     if not projets_ids:
         return []
 
-    mouvements = (
-        MouvementStock.objects.filter(projet_id__in=projets_ids)
-        .select_related("projet", "article")
-        .order_by("date_mouvement", "cree_le")
+    etats, projets_noms = _rejouer_lots_fifo(
+        projets_ids, articles_par_id, charger_couts=voir_montants
     )
-    quantites: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0.000"))
-    couts_unitaires: dict[tuple[str, str], int] = {}
-    projets_noms: dict[str, str] = {}
-
-    for m in mouvements:
-        cle = (str(m.projet_id), str(m.article_id))
-        projets_noms[str(m.projet_id)] = m.projet.nom
-        quantites[cle] += m.quantite_signee
-        if voir_montants and m.cout_unitaire_centimes is not None:
-            couts_unitaires[cle] = int(m.cout_unitaire_centimes)
-
-    # Derniers prix sur BC validés pour valorisation de secours
-    if voir_montants:
-        receptions = (
-            ReceptionChantier.objects.filter(
-                bon_commande__projet_id__in=projets_ids,
-                flag_workflow_valide=True,
-                flag_justificatif_present=True,
-            )
-            .select_related("bon_commande")
-            .prefetch_related("lignes__ligne_bon_commande")
-        )
-        for rec in receptions:
-            for lig in rec.lignes.all():
-                if (
-                    lig.supprime_le is None
-                    and lig.ligne_bon_commande_id
-                    and lig.ligne_bon_commande.prix_unitaire_centimes is not None
-                ):
-                    cle = (str(rec.bon_commande.projet_id), str(lig.article_id))
-                    couts_unitaires.setdefault(
-                        cle, int(lig.ligne_bon_commande.prix_unitaire_centimes)
-                    )
+    quantites: dict[tuple[str, str], Decimal] = {
+        cle: sum((lot["qte"] for lot in st["lots"]), Decimal("0.000")) - st["dette"]
+        for cle, st in etats.items()
+    }
 
     seuils_map: dict[tuple[str, str], dict] = {}
     for seuil in SeuilStockLot.objects.filter(
@@ -162,13 +416,16 @@ def calculer_soldes_chantier(
             "en_rupture": en_rupture,
         }
         if voir_montants:
-            cu = couts_unitaires.get(cle)
-            if cu is None and article.prix_unitaire_indicatif_centimes is not None:
-                cu = int(article.prix_unitaire_indicatif_centimes)
-            ligne["cout_unitaire_centimes"] = cu
-            ligne["valorisation_centimes"] = (
-                round(float(qte) * cu) if cu is not None and qte > 0 else 0
+            state = etats.get(cle)
+            cu, val_totale, tranches = _fusionner_tranches_fifo(
+                state["lots"] if state else [],
+                article,
+                state["dernier_cu"] if state else None,
+                qte,
             )
+            ligne["cout_unitaire_centimes"] = cu
+            ligne["valorisation_centimes"] = val_totale
+            ligne["tranches_valorisation"] = tranches
         resultat.append(ligne)
     return resultat
 

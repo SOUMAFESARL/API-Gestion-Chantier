@@ -1,5 +1,6 @@
 from django.urls import path
 
+from apps.accounts.views.role import ParametresRoleAlignerSystemeView
 from apps.accounts.views import (
     ConnexionView,
     DeconnexionView,
@@ -56,6 +57,11 @@ urlpatterns = [
     ),
     # Rôles et habilitations par module — Paramètres (/api/v1/parametres/roles/)
     path("parametres/roles/", ParametresRoleListCreateView.as_view(), name="parametres-roles-liste-creer"),
+    path(
+        "parametres/roles/aligner-systeme/",
+        ParametresRoleAlignerSystemeView.as_view(),
+        name="parametres-roles-aligner-systeme",
+    ),
     path("parametres/roles/<uuid:pk>/", ParametresRoleDetailUpdateView.as_view(), name="parametres-role-detail-modifier"),
     path(
         "parametres/roles/<uuid:pk>/supprimer/",

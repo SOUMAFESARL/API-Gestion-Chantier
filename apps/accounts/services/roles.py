@@ -1102,3 +1102,56 @@ def rattacher_collaborateur_a_role(
             pass
 
     return collaborateur
+
+
+def aligner_roles_systeme_entreprise() -> dict:
+    """Aligne les rôles système de l'entreprise courante sur les permissions par défaut.
+
+    Ne touche pas au rôle `DG` (qui détient toujours toutes les permissions).
+    Retourne le nombre de rôles alignés et le détail des codes traités.
+    """
+    from apps.catalogue.models import CatalogueModule, CataloguePermission, ModeleRoleModule
+
+    modules_actifs = list(
+        CatalogueModule.objects.filter(est_actif=True, supprime_le__isnull=True)
+    )
+    roles_systeme = list(
+        Role.objects.filter(est_systeme=True, supprime_le__isnull=True)
+        .exclude(code__in=["DG", "DIRECTEUR_GENERAL"])
+        .order_by("code")
+    )
+
+    codes_alignes: list[str] = []
+    with transaction.atomic():
+        for role in roles_systeme:
+            mrm_codes = {
+                m.lower()
+                for m in ModeleRoleModule.objects.filter(
+                    modele_role__code__iexact=role.code,
+                    supprime_le__isnull=True,
+                ).values_list("module_code", flat=True)
+            }
+            for module in modules_actifs:
+                perms_cat_map = {
+                    p.code: p
+                    for p in CataloguePermission.objects.filter(
+                        modules=module, est_actif=True, supprime_le__isnull=True
+                    )
+                }
+                codes_defaut = _codes_par_defaut(
+                    (role.code or "").upper(),
+                    module.code.lower(),
+                    mrm_codes,
+                    perms_cat_map,
+                )
+                rmp, _ = RoleModulePermission.objects.get_or_create(
+                    role=role,
+                    module_catalogue=module,
+                    defaults={"supprime_le": None},
+                )
+                rmp.permissions_catalogue.set(
+                    [perms_cat_map[c] for c in codes_defaut if c in perms_cat_map]
+                )
+            codes_alignes.append(role.code)
+
+    return {"roles_alignes": len(codes_alignes), "codes": codes_alignes}

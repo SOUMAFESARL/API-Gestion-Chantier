@@ -20,6 +20,7 @@ from apps.accounts.serializers import (
 )
 from apps.accounts.services.roles import (
     CODES_ROLES_SYSTEME,
+    aligner_roles_systeme_entreprise,
     compter_utilisateurs_et_affectations,
     creer_role,
     modifier_role,
@@ -532,6 +533,25 @@ class ParametresRoleSupprimerReassignerView(APIView):
         return Response(
             {
                 "message": _("Rôle supprimé avec succès."),
+                **resultat,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ParametresRoleAlignerSystemeView(APIView):
+    """`POST /api/v1/parametres/roles/aligner-systeme/` — Aligne les rôles système sur les défauts."""
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [JSONParser]
+
+    @extend_schema(summary="Aligner les rôles système de l'entreprise sur les défauts plateforme")
+    def post(self, request):
+        _autoriser_parametres_roles(request.user, request=request)
+        resultat = aligner_roles_systeme_entreprise()
+        return Response(
+            {
+                "message": _("Les rôles système ont été alignés sur les permissions par défaut."),
                 **resultat,
             },
             status=status.HTTP_200_OK,

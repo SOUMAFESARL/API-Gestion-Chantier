@@ -433,6 +433,11 @@ urlpatterns = [
         name="projet-planning-ms-project-importer",
     ),
     path(
+        "projets/<uuid:pk>/planning/pdf/",
+        ProjetPlanningPdfA3View.as_view(),
+        name="projet-planning-pdf",
+    ),
+    path(
         "projets/<uuid:pk>/planning/pdf-a3/",
         ProjetPlanningPdfA3View.as_view(),
         name="projet-planning-pdf-a3",

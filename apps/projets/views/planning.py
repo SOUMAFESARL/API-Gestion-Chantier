@@ -38,7 +38,11 @@ from apps.projets.services.ms_project import (
 )
 from apps.projets.services.ms_project_export import exporter_ms_project_xml
 from apps.projets.services.perimetres import perimetre_de
-from apps.projets.services.planning_pdf import generer_pdf_planning_a3
+from apps.projets.services.planning_pdf import (
+    ECHELLES_PLANNING_PDF,
+    FORMATS_PLANNING_PDF,
+    generer_pdf_planning,
+)
 from apps.projets.services.sante_calculs import calculer_arbre, calculer_temporels_arbre
 
 __all__ = [
@@ -553,30 +557,54 @@ class ProjetPlanningMsProjectImporterView(APIView):
 
 
 class PlanningPdfA3RequeteSerializer(serializers.Serializer):
+    format_papier = serializers.ChoiceField(
+        choices=FORMATS_PLANNING_PDF,
+        required=False,
+        default="A3",
+    )
+    echelle = serializers.ChoiceField(
+        choices=ECHELLES_PLANNING_PDF,
+        required=False,
+        default="SEMAINE",
+    )
+    date_debut = serializers.DateField(required=False, allow_null=True)
+    date_fin = serializers.DateField(required=False, allow_null=True)
     elements_ids = serializers.ListField(
         child=serializers.UUIDField(),
         required=False,
         allow_empty=True,
     )
+    vue_exacte = serializers.BooleanField(required=False, default=False)
+    afficher_dependances = serializers.BooleanField(required=False, default=True)
+
+    def validate(self, attrs):
+        debut = attrs.get("date_debut")
+        fin = attrs.get("date_fin")
+        if debut and fin and fin < debut:
+            raise ValidationError(
+                {"date_fin": _("La date de fin doit être postérieure ou égale à la date de début.")}
+            )
+        return attrs
 
 
 class ProjetPlanningPdfA3View(APIView):
-    """`POST /api/v1/projets/{id}/planning/pdf-a3/` — impression planning A3 par trimestres."""
+    """`POST /api/v1/projets/{id}/planning/pdf/` (alias `pdf-a3/`) — impression planning A3 / A4."""
 
     permission_classes = [IsAuthenticated, GardePermissionProjet.pour("projets.lire")]
 
     @extend_schema(
-        summary="Exporter le planning A3 paysage par trimestres (PDF marque blanche)",
+        summary="Générer l'impression PDF du planning (A3 ou A4 paysage, marque blanche)",
         tags=["projets"],
         request=PlanningPdfA3RequeteSerializer,
         responses={
             (200, "application/pdf"): OpenApiTypes.BINARY,
+            400: OpenApiResponse(description="Paramètres d'impression invalides."),
             401: OpenApiResponse(description="Authentification requise."),
             403: OpenApiResponse(description="Permission projets.lire requise."),
             404: OpenApiResponse(description="Projet absent ou supprimé."),
             422: OpenApiResponse(
                 description=(
-                    "Période supérieure à 3 ans (12 trimestres max) ou aucune tâche datée."
+                    "Période supérieure au plafond d'une page horizontale ou aucune tâche imprimable."
                 )
             ),
         },
@@ -586,13 +614,20 @@ class ProjetPlanningPdfA3View(APIView):
         self.check_object_permissions(request, projet)
         serializer = PlanningPdfA3RequeteSerializer(data=request.data or {})
         serializer.is_valid(raise_exception=True)
-        raw_ids = serializer.validated_data.get("elements_ids")
+        donnees = serializer.validated_data
+        raw_ids = donnees.get("elements_ids")
         elements_ids = [str(uid) for uid in raw_ids] if raw_ids is not None else None
-        pdf_bytes, nom_fichier = generer_pdf_planning_a3(
+        pdf_bytes, nom_fichier = generer_pdf_planning(
             projet,
             request.user,
             request,
+            format_papier=donnees.get("format_papier", "A3"),
+            echelle=donnees.get("echelle", "SEMAINE"),
+            date_debut=donnees.get("date_debut"),
+            date_fin=donnees.get("date_fin"),
             elements_ids=elements_ids,
+            vue_exacte=bool(donnees.get("vue_exacte", False)),
+            afficher_dependances=bool(donnees.get("afficher_dependances", True)),
         )
         reponse = HttpResponse(pdf_bytes, content_type="application/pdf")
         reponse["Content-Disposition"] = f'inline; filename="{nom_fichier}"'

@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.contexte import exiger_entreprise
-from apps.core.droits import est_dg
+from apps.core.droits import a_permission, est_dg
 from apps.core.exceptions import ErreurMetier
 from apps.platform_admin.permissions import EstSuperAdminPlateforme, exiger_superviseur
 from apps.projets.models.categorie_alerte import (
@@ -88,6 +88,15 @@ class ModeleCategorieAlerteSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
+def _peut_configurer_alertes(request) -> bool:
+    user = request.user
+    return bool(
+        est_dg(user)
+        or user.is_superuser
+        or a_permission(user, "projets.alertes_configurer", request=request)
+    )
+
+
 def _resoudre_projet_entreprise(projet_id, entreprise_id):
     if not projet_id:
         return None
@@ -158,9 +167,9 @@ class CategorieAlerteListCreateView(APIView):
         request=_CategorieAlerteBaseSerializer,
     )
     def post(self, request):
-        if not est_dg(request.user) and not request.user.is_superuser:
+        if not _peut_configurer_alertes(request):
             return Response(
-                {"detail": "Seule la direction peut configurer les catégories d'alertes."},
+                {"detail": "Vous n'avez pas la permission de configurer les catégories d'alertes."},
                 status=status.HTTP_403_FORBIDDEN,
             )
         entreprise_id = exiger_entreprise()
@@ -199,7 +208,7 @@ class CategorieAlerteDetailView(APIView):
 
     @extend_schema(summary="Modifier une catégorie d'alerte", tags=["alertes-retard"])
     def patch(self, request, pk):
-        if not est_dg(request.user) and not request.user.is_superuser:
+        if not _peut_configurer_alertes(request):
             return Response(status=status.HTTP_403_FORBIDDEN)
         entreprise_id = exiger_entreprise()
         cat = get_object_or_404(
@@ -232,7 +241,7 @@ class CategorieAlerteDetailView(APIView):
 
     @extend_schema(summary="Supprimer une catégorie d'alerte", tags=["alertes-retard"])
     def delete(self, request, pk):
-        if not est_dg(request.user) and not request.user.is_superuser:
+        if not _peut_configurer_alertes(request):
             return Response(status=status.HTTP_403_FORBIDDEN)
         entreprise_id = exiger_entreprise()
         cat = get_object_or_404(

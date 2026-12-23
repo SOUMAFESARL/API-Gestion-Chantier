@@ -11,12 +11,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.audit.services import journaliser
-from apps.core.droits import est_dg
+from apps.core.droits import a_permission, est_dg
 from apps.core.enums import ActionAudit, RoleProjet
 from apps.core.exceptions import ErreurMetier
 from apps.core.ip_restriction import extraire_ip_client
 from apps.core.pagination import PaginationStandard
-from apps.projets.models import AffectationProjet, AlerteRetard, StatutAlerteRetard
+from apps.projets.models import AffectationProjet, AlerteRetard, NiveauAlerteRetard, StatutAlerteRetard
 from apps.projets.serializers.alertes_retard import (
     AlerteRetardResolutionSerializer,
     AlerteRetardSerializer,
@@ -32,6 +32,53 @@ __all__ = [
 ]
 
 
+def _libelle_niveau(alerte) -> str:
+    """Résout le libellé lisible d'une alerte (catégorie dynamique ou niveau historique)."""
+    from apps.projets.models.categorie_alerte import CategorieAlerte, ModeleCategorieAlerte
+
+    cat_proj = CategorieAlerte.objects.filter(
+        projet_id=alerte.projet_id,
+        code=alerte.niveau,
+        supprime_le__isnull=True,
+    ).values_list("libelle", flat=True).first()
+    if cat_proj:
+        return cat_proj
+    cat_ent = CategorieAlerte.objects.filter(
+        entreprise_id=alerte.entreprise_id,
+        projet__isnull=True,
+        code=alerte.niveau,
+        supprime_le__isnull=True,
+    ).values_list("libelle", flat=True).first()
+    if cat_ent:
+        return cat_ent
+    cat_plat = ModeleCategorieAlerte.objects.filter(
+        code=alerte.niveau,
+        supprime_le__isnull=True,
+    ).values_list("libelle", flat=True).first()
+    if cat_plat:
+        return cat_plat
+    labels = dict(NiveauAlerteRetard.choices)
+    return str(labels.get(alerte.niveau, alerte.niveau))
+
+
+def _peut_traiter_alerte(utilisateur, projet, request=None) -> bool:
+    """Vérifie le droit de traiter une alerte selon les permissions (repli DO/CP)."""
+    if est_dg(utilisateur):
+        return False
+    if a_permission(utilisateur, "projets.alertes_traiter", request=request):
+        from apps.projets.services.perimetres import _acces_entreprise
+
+        if _acces_entreprise(utilisateur) or est_do(utilisateur):
+            return True
+        return AffectationProjet.objects.filter(
+            projet=projet,
+            utilisateur=utilisateur,
+            est_actif=True,
+            supprime_le__isnull=True,
+        ).exists() or getattr(projet, "chef_projet_id", None) == utilisateur.pk
+    return est_do(utilisateur) or est_cp_du_projet(utilisateur, projet)
+
+
 def _notifier_changement_statut_alerte(alerte, ancien_statut: str, auteur, commentaire: str) -> None:
     """Envoie un courriel à tous les destinataires initiaux lors d'un changement de statut."""
     from apps.core.emails import envoyer
@@ -40,7 +87,8 @@ def _notifier_changement_statut_alerte(alerte, ancien_statut: str, auteur, comme
     if not emails:
         return
     cible = alerte.element.libelle if alerte.element else alerte.projet.nom
-    sujet = f"[Alerte {alerte.get_niveau_display()}] {cible} — statut : {alerte.get_statut_display()}"
+    libelle_niveau = _libelle_niveau(alerte)
+    sujet = f"[Alerte {libelle_niveau}] {cible} — statut : {alerte.get_statut_display()}"
     message = (
         f"L'alerte sur « {cible} » (projet {alerte.projet.reference}) est passée "
         f"de {ancien_statut} à {alerte.statut}.\n"
@@ -234,11 +282,10 @@ class AlerteRetardResoudreView(APIView):
                 "Le Directeur Général n'est pas autorisé à résoudre une alerte de retard."
             )
 
-        # 2. Seuls le CP du projet et le DO peuvent résoudre
-        if not (est_do(user) or est_cp_du_projet(user, alerte.projet)):
+        # 2. Permission projets.alertes_traiter dans le périmètre (repli DO / CP du projet)
+        if not _peut_traiter_alerte(user, alerte.projet, request=request):
             raise PermissionDenied(
-                "Seuls le Chef de Projet du projet concerné et un "
-                "Directeur des Opérations (DO) peuvent résoudre cette alerte."
+                "Vous n'avez pas la permission de résoudre cette alerte sur ce projet."
             )
 
         # 3. Validation du corps de requête (commentaire obligatoire >= 10 caractères)
@@ -306,10 +353,9 @@ class AlerteRetardPrendreEnChargeView(APIView):
             projet__supprime_le__isnull=True,
         )
         user = request.user
-        if est_dg(user) or not (est_do(user) or est_cp_du_projet(user, alerte.projet)):
+        if not _peut_traiter_alerte(user, alerte.projet, request=request):
             raise PermissionDenied(
-                "Seuls le Chef de Projet du projet concerné et un Directeur des Opérations (DO) "
-                "peuvent prendre en charge cette alerte."
+                "Vous n'avez pas la permission de prendre en charge cette alerte sur ce projet."
             )
         if alerte.statut != StatutAlerteRetard.OUVERTE:
             raise ErreurMetier("Seule une alerte ouverte peut être passée en cours.")
@@ -351,10 +397,9 @@ class AlerteRetardIgnorerView(APIView):
             projet__supprime_le__isnull=True,
         )
         user = request.user
-        if est_dg(user) or not (est_do(user) or est_cp_du_projet(user, alerte.projet)):
+        if not _peut_traiter_alerte(user, alerte.projet, request=request):
             raise PermissionDenied(
-                "Seuls le Chef de Projet du projet concerné et un Directeur des Opérations (DO) "
-                "peuvent ignorer cette alerte."
+                "Vous n'avez pas la permission d'ignorer cette alerte sur ce projet."
             )
         if alerte.statut in (StatutAlerteRetard.RESOLUE, StatutAlerteRetard.IGNOREE):
             raise ErreurMetier("Cette alerte de retard est déjà résolue ou ignorée.")

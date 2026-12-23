@@ -196,30 +196,73 @@ def permissions_recevant(niveau: str) -> set[str]:
     return set(codes[: rang + 1])
 
 
-def obtenir_destinataires_alerte(projet: Projet, niveau: str, element=None) -> list[Utilisateur]:
-    """Ceux qui ont la permission de recevoir les alertes de ce niveau (30/10/2026).
+def obtenir_destinataires_alerte(
+    projet: Projet,
+    niveau: str,
+    element=None,
+    roles_codes: list[str] | None = None,
+) -> list[Utilisateur]:
+    """Ceux qui doivent recevoir l'alerte de ce niveau.
 
-    - **Sur le projet** : les personnes affectées dont le rôle sur le projet porte la permission,
-      et dont la partie du projet recouvre la case en retard (toute la partie pour une alerte
-      du projet entier).
-    - **Dans l'entreprise** : les rôles de portée Entreprise qui portent la permission, et le DG,
-      qui les a toutes.
-
-    Le nom du rôle ne compte pas : l'entreprise règle ces permissions sur ses rôles.
+    - Si la catégorie définit explicitement des `roles_codes` (`roles_destinataires`),
+      on cible les titulaires actifs de ces rôles dans le périmètre de la case (affectations
+      projet + rôles de portée Entreprise / DG).
+    - Sinon, on retient ceux qui portent la permission `projets.alertes_*` correspondante.
     """
     from apps.chantier.services.fonctions import titulaires
     from apps.core.droits import permissions_effectives
     from apps.projets.services.perimetres import _acces_entreprise
 
-    codes = permissions_recevant(niveau)
     chemins_case = (element.chemin,) if element is not None else ()
     destinataires: dict = {}
+
+    codes_roles = {str(r).strip().upper() for r in (roles_codes or []) if str(r).strip()}
+    if codes_roles:
+        from apps.chantier.services.fonctions import perimetres_se_recouvrent
+        from apps.projets.models import AffectationProjet
+
+        affectations = AffectationProjet.objects.filter(
+            projet=projet,
+            est_actif=True,
+            supprime_le__isnull=True,
+        ).select_related("utilisateur", "utilisateur__role").prefetch_related("perimetres")
+        for aff in affectations:
+            u = aff.utilisateur
+            if not u or not u.is_active or u.supprime_le is not None:
+                continue
+            code_u = getattr(getattr(u, "role", None), "code", "") or ""
+            role_aff = (aff.role_projet or "").upper()
+            alias_aff = {"CHEF_PROJET": "CP", "CONDUCTEUR_TRAVAUX": "CT", "CHEF_CHANTIER": "CC"}.get(
+                role_aff, role_aff
+            )
+            if code_u.upper() in codes_roles or role_aff in codes_roles or alias_aff in codes_roles:
+                chemins_aff = tuple(
+                    c.chemin for c in aff.perimetres.all() if c.supprime_le is None
+                )
+                if perimetres_se_recouvrent(chemins_aff, chemins_case):
+                    destinataires[u.pk] = u
+
+        for utilisateur in Utilisateur.objects.filter(
+            entreprise_id=projet.entreprise_id,
+            supprime_le__isnull=True,
+            is_active=True,
+        ).select_related("role"):
+            if utilisateur.pk in destinataires or not _acces_entreprise(utilisateur):
+                continue
+            code_u = (getattr(getattr(utilisateur, "role", None), "code", "") or "").upper()
+            if code_u in codes_roles or (getattr(utilisateur, "role_global", "") or "").upper() in codes_roles:
+                destinataires[utilisateur.pk] = utilisateur
+        return list(destinataires.values())
+
+    codes = permissions_recevant(niveau)
     for code in codes:
         for titulaire in titulaires(projet, code):
             if titulaire.concerne(chemins_case):
                 destinataires[titulaire.utilisateur.pk] = titulaire.utilisateur
     for utilisateur in Utilisateur.objects.filter(
-        supprime_le__isnull=True, is_active=True
+        entreprise_id=projet.entreprise_id,
+        supprime_le__isnull=True,
+        is_active=True,
     ).select_related("role"):
         # Portée Entreprise ou DG : leurs permissions valent sur tous les projets.
         if utilisateur.pk in destinataires or not _acces_entreprise(utilisateur):
@@ -269,13 +312,16 @@ def detecter_alertes_retard(
         date_ref = timezone.localdate()
 
     # 1. Lecture dynamique des seuils (Projet → Entreprise → Défaut plateforme → Réglages)
+    from apps.projets.models.categorie_alerte import TypeAlerteConfig
     from apps.projets.services.categories_alertes import (
         categories_effectives,
         evaluer_categorie_retard,
         seuil_sante_effectif,
     )
 
-    cats_retard = categories_effectives(projet)
+    cats_retard = categories_effectives(projet, TypeAlerteConfig.RETARD)
+    cats_jalon = categories_effectives(projet, TypeAlerteConfig.JALON)
+    cats_sante = categories_effectives(projet, TypeAlerteConfig.SANTE)
     rangs_retard = {c["code"]: idx + 1 for idx, c in enumerate(cats_retard)}
     seuil_modere = min((c["seuil_min"] for c in cats_retard), default=float(settings.F3_SEUILS_RETARD_PTS["MODERE"]))
     seuil_indice_sante = seuil_sante_effectif(projet)
@@ -356,7 +402,12 @@ def detecter_alertes_retard(
                 en_retard.append((float(feuille.montant or 0) * ecart, feuille.libelle))
         causes["taches_en_retard"] = [libelle for _, libelle in sorted(en_retard, reverse=True)]
         actions = determiner_actions_recommandees(causes)
-        destinataires = obtenir_destinataires_alerte(projet, niveau_case, case)
+        destinataires = obtenir_destinataires_alerte(
+            projet,
+            niveau_case,
+            case,
+            roles_codes=cat_atteinte.get("roles_destinataires"),
+        )
 
         alerte = AlerteRetard.objects.create(
             projet=projet,
@@ -373,8 +424,10 @@ def detecter_alertes_retard(
             alerte.destinataires.set(destinataires)
         alertes_creees.append(alerte)
 
-    # 4 bis. Un jalon manqué alerte toujours (30/10/2026) : sa date est passée et il n'est pas
-    #        atteint. Niveau élevé, quel que soit l'écart, et sur le jalon lui-même.
+    # 4 bis. Un jalon manqué alerte selon la catégorie dynamique JALON (repli ELEVE).
+    cat_jalon = cats_jalon[0] if cats_jalon else {"code": NiveauAlerteRetard.ELEVE, "roles_destinataires": []}
+    code_jalon = cat_jalon["code"]
+    rangs_jalon = {**ORDRE_NIVEAUX, **{c["code"]: idx + 1 for idx, c in enumerate(cats_jalon)}}
     for feuille in arbre.feuilles():
         jour_jalon = feuille.date_fin_prevue or feuille.date_debut_prevue
         if (
@@ -391,8 +444,8 @@ def detecter_alertes_retard(
             statut__in=[StatutAlerteRetard.OUVERTE, StatutAlerteRetard.EN_COURS],
             supprime_le__isnull=True,
         )
-        rang_ouvert = max([ORDRE_NIVEAUX.get(x.niveau, 0) for x in ouvertes], default=0)
-        if ORDRE_NIVEAUX.get(NiveauAlerteRetard.ELEVE, 0) <= rang_ouvert:
+        rang_ouvert = max([rangs_jalon.get(x.niveau, 0) for x in ouvertes], default=0)
+        if rangs_jalon.get(code_jalon, 1) <= rang_ouvert:
             continue
         causes = {
             "jalon_manque": feuille.libelle,
@@ -402,7 +455,7 @@ def detecter_alertes_retard(
         alerte = AlerteRetard.objects.create(
             projet=projet,
             element=feuille,
-            niveau=NiveauAlerteRetard.ELEVE,
+            niveau=code_jalon,
             delta_pts=None,
             indice_sante=None,
             date_detection=date_ref,
@@ -412,46 +465,71 @@ def detecter_alertes_retard(
                 "Vérifier si le jalon est atteint et le déclarer, ou replanifier sa date."
             ],
         )
-        destinataires = obtenir_destinataires_alerte(projet, NiveauAlerteRetard.ELEVE, feuille)
+        destinataires = obtenir_destinataires_alerte(
+            projet,
+            code_jalon,
+            feuille,
+            roles_codes=cat_jalon.get("roles_destinataires"),
+        )
         if destinataires:
             alerte.destinataires.set(destinataires)
         alertes_creees.append(alerte)
 
-    # 5. Évaluation de l'alerte au niveau du projet (indice de santé critique)
-    if projet.indice_sante is not None and projet.indice_sante < seuil_indice_sante:
-        niveau_projet = NiveauAlerteRetard.CRITIQUE
-
-        alertes_ouvertes_projet = AlerteRetard.objects.filter(
-            projet=projet,
-            element__isnull=True,
-            statut__in=[StatutAlerteRetard.OUVERTE, StatutAlerteRetard.EN_COURS],
-            supprime_le__isnull=True,
+    # 5. Évaluation de l'alerte au niveau du projet (indice de santé critique).
+    if projet.indice_sante is not None:
+        cat_sante = next(
+            (
+                c
+                for c in cats_sante
+                if projet.indice_sante >= c["seuil_min"]
+                and (c["seuil_max"] is None or projet.indice_sante < c["seuil_max"])
+            ),
+            None,
         )
-        max_rang_ouvert_proj = max(
-            [ORDRE_NIVEAUX.get(a.niveau, 0) for a in alertes_ouvertes_projet],
-            default=0,
-        )
+        if cat_sante is None and not cats_sante and projet.indice_sante < seuil_indice_sante:
+            cat_sante = {"code": NiveauAlerteRetard.CRITIQUE, "roles_destinataires": []}
+        if cat_sante is not None:
+            niveau_projet = cat_sante["code"]
+            rangs_sante = {
+                **ORDRE_NIVEAUX,
+                **{c["code"]: idx + 1 for idx, c in enumerate(reversed(cats_sante))},
+            }
 
-        rang_projet = ORDRE_NIVEAUX.get(niveau_projet, 0)
-        if rang_projet > max_rang_ouvert_proj:
-            causes_proj = extraire_causes_alerte(projet, None, date_ref)
-            actions_proj = determiner_actions_recommandees(causes_proj)
-            destinataires_proj = obtenir_destinataires_alerte(projet, niveau_projet)
-
-            alerte_proj = AlerteRetard.objects.create(
+            alertes_ouvertes_projet = AlerteRetard.objects.filter(
                 projet=projet,
-                element=None,
-                niveau=niveau_projet,
-                delta_pts=None,
-                indice_sante=projet.indice_sante,
-                date_detection=date_ref,
-                statut=StatutAlerteRetard.OUVERTE,
-                causes=causes_proj,
-                actions_recommandees=actions_proj,
+                element__isnull=True,
+                statut__in=[StatutAlerteRetard.OUVERTE, StatutAlerteRetard.EN_COURS],
+                supprime_le__isnull=True,
             )
-            if destinataires_proj:
-                alerte_proj.destinataires.set(destinataires_proj)
+            max_rang_ouvert_proj = max(
+                [rangs_sante.get(a.niveau, 0) for a in alertes_ouvertes_projet],
+                default=0,
+            )
 
-            alertes_creees.append(alerte_proj)
+            rang_projet = rangs_sante.get(niveau_projet, 1)
+            if rang_projet > max_rang_ouvert_proj:
+                causes_proj = extraire_causes_alerte(projet, None, date_ref)
+                actions_proj = determiner_actions_recommandees(causes_proj)
+                destinataires_proj = obtenir_destinataires_alerte(
+                    projet,
+                    niveau_projet,
+                    roles_codes=cat_sante.get("roles_destinataires"),
+                )
+
+                alerte_proj = AlerteRetard.objects.create(
+                    projet=projet,
+                    element=None,
+                    niveau=niveau_projet,
+                    delta_pts=None,
+                    indice_sante=projet.indice_sante,
+                    date_detection=date_ref,
+                    statut=StatutAlerteRetard.OUVERTE,
+                    causes=causes_proj,
+                    actions_recommandees=actions_proj,
+                )
+                if destinataires_proj:
+                    alerte_proj.destinataires.set(destinataires_proj)
+
+                alertes_creees.append(alerte_proj)
 
     return alertes_creees

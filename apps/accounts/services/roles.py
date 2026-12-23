@@ -153,6 +153,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.gerer_equipes",
             "projets.voir_montants",
             "projets.referentiels_ajouter",
+            "projets.alertes_configurer",
         ),
         "chantier": (
             "chantier.lire",
@@ -235,6 +236,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.affecter_membres",
             "projets.gerer_equipes",
             "projets.referentiels_ajouter",
+            "projets.alertes_configurer",
         ),
         "chantier": (
             "chantier.lire",
@@ -293,6 +295,8 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.voir_montants",
             "projets.referentiels_ajouter",
             "projets.alertes_elevees",
+            "projets.alertes_traiter",
+            "projets.alertes_configurer",
         ),
         "chantier": (
             "chantier.lire",
@@ -379,6 +383,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.retirer_membres",
             "projets.main_oeuvre_gerer",
             "projets.alertes_moderees",
+            "projets.alertes_traiter",
             "projets.avenants_gerer",
         ),
         # Le chef de projet approuve ; il n'écrit plus le journal (30/10/2026).

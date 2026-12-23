@@ -195,7 +195,9 @@ def emettre_jetons(
 
     refresh["role_global"] = utilisateur.role_global
     refresh["origine"] = origine
-    refresh["sid"] = sid or str(uuid.uuid4())
+    sid_val = sid or str(uuid.uuid4())
+    refresh["sid"] = sid_val
+    refresh.access_token["sid"] = sid_val
 
     return {"access": str(refresh.access_token), "refresh": str(refresh)}
 

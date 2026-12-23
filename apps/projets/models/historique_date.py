@@ -61,12 +61,16 @@ class HistoriqueDate(ModeleEntreprise):
     motif = models.ForeignKey(
         MotifReport,
         on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
         related_name="historique_dates",
         verbose_name=_("motif de report"),
     )
     justification = models.TextField(
         _("justification"),
-        help_text=_("Justification textuelle d'au moins 30 caractères (RG-11)."),
+        blank=True,
+        default="",
+        help_text=_("Justification optionnelle du changement de date prévisionnelle."),
     )
     auteur = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -91,19 +95,9 @@ class HistoriqueDate(ModeleEntreprise):
             models.Index(fields=["auteur", "-cree_le"], name="hist_date_auteur_idx"),
             models.Index(fields=["ecart_jours"], name="hist_date_ecart_idx"),
         ]
-        constraints = [
-            models.CheckConstraint(
-                condition=models.Q(justification__regex=r"^.{30,}$"),
-                name="chk_historique_date_justification_min_30",
-            )
-        ]
 
     def clean(self):
         super().clean()
-        if not self.justification or len(self.justification.strip()) < 30:
-            raise ValidationError(
-                {"justification": _("La justification doit contenir au moins 30 caractères (RG-11).")}
-            )
         if not any([self.projet_id, self.element_id]):
             raise ValidationError(_("Au moins un objet lié (projet ou élément) doit être renseigné."))
 
@@ -127,8 +121,9 @@ class HistoriqueDate(ModeleEntreprise):
     def __str__(self) -> str:
         cible = self.element or self.projet
         signe = "+" if self.ecart_jours > 0 else ""
+        motif_label = self.motif.libelle if self.motif_id and self.motif else "Révision libre"
         return (
             f"[{self.type_objet}] {cible} — {self.champ} : "
-            f"{self.valeur_avant} -> {self.valeur_apres} ({signe}{self.ecart_jours}j - {self.motif.libelle})"
+            f"{self.valeur_avant} -> {self.valeur_apres} ({signe}{self.ecart_jours}j - {motif_label})"
         )
 

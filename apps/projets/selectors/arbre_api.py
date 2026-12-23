@@ -119,6 +119,15 @@ def representer_case(
         **base,
         "code": element.code,
         "nature": element.nature,
+        "poids_nul": bool(element.poids_nul),
+        "suivre_au_journal": bool(element.suivre_au_journal),
+        "suivie_au_journal_effective": (
+            all(
+                getattr(c, "suivre_au_journal", True)
+                for c in (element, *arbre.ancetres(element))
+            )
+            and element.nature != "ETUDE"
+        ),
         "ordre": element.ordre,
         "est_actif": element.est_actif,
         "statut": element.statut,
@@ -153,7 +162,11 @@ def representer_case(
         "avancement_partiel": bool(resultat and resultat.partiel),
         "avancement_disponible": bool(resultat and resultat.physique is not None),
         # Montants (§8)
-        "poids": int(resultat.poids) if resultat and resultat.poids else None,
+        "poids": (
+            0
+            if element.poids_nul
+            else (int(resultat.poids) if resultat and resultat.poids else None)
+        ),
         "montant": element.montant if feuille else None,
         "montant_initial": element.montant_initial if feuille else None,
         "enveloppe": element.enveloppe if not feuille else None,

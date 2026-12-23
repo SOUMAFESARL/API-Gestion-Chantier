@@ -69,14 +69,10 @@ class ProlongationRequise(ErreurMetier):
     )
 
 
-def _motif_valide(motif_id, justification: str) -> tuple[MotifReport, str]:
+def _motif_valide(motif_id, justification: str = "") -> tuple[MotifReport | None, str]:
     justif_propre = (justification or "").strip()
-    if len(justif_propre) < 30:
-        raise serializers.ValidationError(
-            {"justification": "La justification doit comporter au moins 30 caractères (RG-11)."}
-        )
     if not motif_id:
-        raise serializers.ValidationError({"motif_id": "Le motif de report est obligatoire."})
+        return None, justif_propre
     try:
         motif = MotifReport.objects.get(id=motif_id, supprime_le__isnull=True)
     except (MotifReport.DoesNotExist, ValueError, ValidationErrorDjango):
@@ -88,6 +84,32 @@ def _motif_valide(motif_id, justification: str) -> tuple[MotifReport, str]:
             {"motif_id": f"Le motif '{motif.libelle}' est inactif et ne peut plus être utilisé."}
         )
     return motif, justif_propre
+
+
+def _est_demarre(instance: Projet | Element) -> bool:
+    """Vrai si le projet ou la tâche a réellement commencé (baseline v0 figée dès lors)."""
+    if isinstance(instance, Projet):
+        if instance.date_debut_reelle is not None:
+            return True
+        from apps.core.enums import StatutProjet
+
+        if instance.statut in (
+            StatutProjet.EN_COURS,
+            StatutProjet.EN_RETARD,
+            StatutProjet.SUSPENDU,
+            StatutProjet.TERMINE,
+            StatutProjet.RECEPTIONNE,
+        ):
+            return True
+        from apps.projets.selectors.arbre import charger_arbre
+
+        arbre = charger_arbre(instance)
+        return any(arbre.commence(e) for e in arbre.feuilles())
+    from apps.projets.selectors.arbre import charger_arbre
+
+    arbre = charger_arbre(instance.projet)
+    noeud = arbre.par_id.get(instance.pk)
+    return bool(noeud and arbre.commence(noeud))
 
 
 def _tracer(instance, type_objet, champ, avant, apres, motif, justification, auteur):
@@ -102,17 +124,16 @@ def _tracer(instance, type_objet, champ, avant, apres, motif, justification, aut
         "valeur_apres": apres,
         "ecart_jours": ecart,
         "motif": motif,
-        "justification": justification,
+        "justification": justification or "",
         "auteur": auteur,
         "projet": projet,
         "element": instance if type_objet == TypeObjetHistorique.ELEMENT else None,
     }
-    from django.db import DatabaseError, DataError, connection
-    from django.utils import timezone
-
     from apps.audit.services import journaliser
     from apps.core.enums import ActionAudit
 
+    motif_libelle = motif.libelle if motif is not None else "Révision libre"
+    texte_motif = f"{motif_libelle} — {justification}" if justification else motif_libelle
     journaliser(
         action=ActionAudit.MODIFICATION,
         type_entite="Element" if type_objet == TypeObjetHistorique.ELEMENT else "Projet",
@@ -121,39 +142,16 @@ def _tracer(instance, type_objet, champ, avant, apres, motif, justification, aut
         valeur_avant={champ: str(avant)},
         valeur_apres={
             "evenement": "REPROGRAMMATION",
-            "motif": f"{motif.libelle} — {justification}",
+            "motif": texte_motif,
             champ: str(apres),
-            "motif_id": str(motif.pk),
-            "motif_code": motif.code,
-            "motif_libelle": motif.libelle,
-            "justification": justification,
+            "motif_id": str(motif.pk) if motif is not None else None,
+            "motif_code": motif.code if motif is not None else None,
+            "motif_libelle": motif.libelle if motif is not None else None,
+            "justification": justification or "",
             "ecart_jours": ecart,
         },
     )
-
-    try:
-        with transaction.atomic():
-            return HistoriqueDate.objects.create(**champs)
-    except DataError as exc:
-        if "invalid regular expression" not in str(exc):
-            raise
-        try:
-            with transaction.atomic(), connection.cursor() as curseur:
-                curseur.execute(
-                    'ALTER TABLE "historique_date" '
-                    'DROP CONSTRAINT IF EXISTS "chk_historique_date_justification_min_30";'
-                )
-                curseur.execute(
-                    'ALTER TABLE "historique_date" '
-                    'ADD CONSTRAINT "chk_historique_date_justification_min_30" '
-                    "CHECK (\"justification\" ~ '^.{30,}$');"
-                )
-            with transaction.atomic():
-                return HistoriqueDate.objects.create(**champs)
-        except DatabaseError:
-            entree = HistoriqueDate(**champs)
-            entree.cree_le = timezone.now()
-            return entree
+    return HistoriqueDate.objects.create(**champs)
 
 
 def _appliquer_prolongations(
@@ -180,7 +178,11 @@ def _appliquer_prolongations(
             "Prolonger le projet, ou une case déjà commencée, exige la permission "
             "« projets.prolonger »."
         )
-    justif = f"Prolongé par le report de « {element.libelle} » : {justification}"
+    justif = (
+        f"Prolongé par le report de « {element.libelle} » : {justification}"
+        if justification
+        else f"Prolongé par le report de « {element.libelle} »"
+    )
     for p in prolongations:
         type_objet = TypeObjetHistorique.PROJET if p.est_projet else TypeObjetHistorique.ELEMENT
         _tracer(
@@ -465,10 +467,17 @@ def reprogrammer_date_instance(
         if h is not None
     ]
 
-    # Sauvegarde des nouvelles dates prévisionnelles (Baseline v0 INTACTE)
+    # Sauvegarde des nouvelles dates prévisionnelles.
+    # Avant démarrage : révision libre qui recale la baseline v0.
+    # Après démarrage : baseline v0 figée + traçabilité dans HistoriqueDate (motif optionnel).
+    demarre = _est_demarre(instance)
     instance.date_debut_prevue = debut_cible
     instance.date_fin_prevue = fin_cible
     champs_maj = ["date_debut_prevue", "date_fin_prevue", "modifie_le"]
+    if not demarre:
+        instance.date_debut_baseline = debut_cible
+        instance.date_fin_baseline = fin_cible
+        champs_maj.extend(["date_debut_baseline", "date_fin_baseline"])
     if type_objet == TypeObjetHistorique.ELEMENT:
         # Reprogrammer un parent à la main, c'est s'engager sur ses dates : plus de recalcul (§11).
         instance.dates_calculees = False
@@ -513,7 +522,7 @@ def reprogrammer_date_instance(
     if jours_derive_contractuelle > 30:
         entreprise_id_notif = str(exiger_entreprise())
         objet_id_notif = str(instance.id)
-        motif_libelle_notif = motif.libelle
+        motif_libelle_notif = motif.libelle if motif is not None else "Révision libre"
 
         def _notifier_derive():
             import threading

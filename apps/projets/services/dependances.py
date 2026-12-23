@@ -899,10 +899,6 @@ def appliquer_decalages(
                 "non_confirmes": [str(d.cible.pk) for d in oublies or decalages],
             },
         )
-    if motif is None:
-        raise ValidationError(
-            {"motif_id": _("Décaler les tâches qui suivent est un report : le motif est requis.")}
-        )
     resultats = []
     for decalage in decalages:
         cible = Element.objects.get(pk=decalage.cible.pk)
@@ -914,7 +910,11 @@ def appliquer_decalages(
                 )
                 % {"libelle": cible.libelle}
             )
-        justif = f"Décalée par le report de « {element.libelle} » : {justification}"
+        justif = (
+            f"Décalée par le report de « {element.libelle} » : {justification}"
+            if justification
+            else f"Décalée par le report de « {element.libelle} »"
+        )
         prolongations = _appliquer_prolongations(
             cible,
             decalage.debut_apres,

@@ -46,11 +46,13 @@ from apps.projets.services.referentiels import (
 __all__ = [
     "affecter_equipe",
     "ajouter_membre",
+    "copier_equipe",
     "creer_equipe",
     "modifier_equipe",
     "modifier_membre",
     "retirer_affectation_equipe",
     "retirer_membre",
+    "transferer_affectations_equipes_aux_feuilles",
 ]
 
 
@@ -365,23 +367,168 @@ def retirer_membre(
 
 
 @transaction.atomic
+def copier_equipe(
+    projet_cible,
+    equipe_source: EquipeChantier,
+    *,
+    nouveau_nom: str = "",
+    copier_membres: bool = True,
+    createur=None,
+) -> tuple[EquipeChantier, list[dict]]:
+    """Copie une équipe d'un chantier vers un autre (sans ses affectations de tâches)."""
+    from apps.audit.services import journaliser
+    from apps.core.enums import ActionAudit
+
+    if not equipe_source.est_actif:
+        raise ErreurMetier("Une équipe désactivée ne peut pas être copiée.")
+
+    nom_demande = " ".join((nouveau_nom or "").split())
+    if nom_demande:
+        if EquipeChantier.objects.filter(projet=projet_cible, nom__iexact=nom_demande).exists():
+            raise ErreurConflit(f"Une équipe « {nom_demande} » existe déjà sur ce projet.")
+        nom_final = nom_demande
+    else:
+        noms_pris = {
+            n.lower()
+            for n in EquipeChantier.objects.filter(projet=projet_cible).values_list(
+                "nom", flat=True
+            )
+        }
+        base = equipe_source.nom[:200]
+        if base.lower() not in noms_pris:
+            nom_final = base
+        else:
+            rang = 1
+            while True:
+                suffixe = " (copie)" if rang == 1 else f" (copie {rang})"
+                candidat = base[: 200 - len(suffixe)] + suffixe
+                if candidat.lower() not in noms_pris:
+                    nom_final = candidat
+                    break
+                rang += 1
+
+    equipe = EquipeChantier.objects.create(
+        projet=projet_cible,
+        nom=nom_final,
+        corps_etat=equipe_source.corps_etat,
+        entreprise_partenaire=equipe_source.entreprise_partenaire,
+        cree_par=createur,
+    )
+    avertissements: list[dict] = []
+    membres_copies = 0
+    if copier_membres:
+        aujourd_hui = timezone.localdate()
+        membres_actifs = (
+            equipe_source.membres.filter(date_depart__isnull=True, personne__est_actif=True)
+            .select_related("personne")
+            .order_by("-est_chef", "date_arrivee", "cree_le")
+        )
+        chef_deja_pose = False
+        for m in membres_actifs:
+            est_chef = bool(m.est_chef) and not chef_deja_pose
+            if (
+                est_chef
+                and m.personne.entreprise_partenaire_id != equipe.entreprise_partenaire_id
+            ):
+                est_chef = False
+            if est_chef:
+                chef_deja_pose = True
+            _, avert = ajouter_membre(
+                equipe,
+                personne=m.personne,
+                fonction=m.fonction,
+                est_chef=est_chef,
+                date_arrivee=aujourd_hui,
+                createur=createur,
+            )
+            avertissements.extend(avert)
+            membres_copies += 1
+
+    journaliser(
+        action=ActionAudit.CREATION,
+        type_entite="EquipeChantier",
+        entite_id=equipe.pk,
+        utilisateur_id=getattr(createur, "pk", None),
+        valeur_apres={
+            "evenement": "COPIE_EQUIPE",
+            "source_equipe_id": str(equipe_source.pk),
+            "source_projet_id": str(equipe_source.projet_id),
+            "projet_cible_id": str(projet_cible.pk),
+            "nom": equipe.nom,
+            "copier_membres": bool(copier_membres),
+            "membres_copies": membres_copies,
+        },
+    )
+    return equipe, avertissements
+
+
+@transaction.atomic
+def transferer_affectations_equipes_aux_feuilles(ancienne_feuille, *, auteur=None) -> int:
+    """Quand une feuille reçoit des enfants, transfère ses équipes aux feuilles de travaux."""
+    from apps.projets.selectors.arbre import charger_arbre
+
+    affectations = list(
+        AffectationEquipeElement.objects.filter(element=ancienne_feuille).select_related("equipe")
+    )
+    if not affectations:
+        return 0
+    arbre = charger_arbre(ancienne_feuille.projet)
+    noeud = arbre.par_id.get(ancienne_feuille.pk)
+    if noeud is None or arbre.est_feuille(noeud):
+        return 0
+    feuilles_travaux = [
+        e
+        for e in arbre.descendants(noeud)
+        if e.est_actif
+        and arbre.est_feuille(e)
+        and getattr(e, "nature", "TRAVAUX") != "ETUDE"
+    ]
+    cibles = [e for e in feuilles_travaux if not e.cloture] or feuilles_travaux
+    if not cibles:
+        return 0
+    transferees = 0
+    for aff in affectations:
+        for cible in cibles:
+            if not AffectationEquipeElement.objects.filter(
+                equipe=aff.equipe, element=cible
+            ).exists():
+                AffectationEquipeElement.objects.create(
+                    equipe=aff.equipe, element=cible, cree_par=auteur
+                )
+                transferees += 1
+        aff.delete(utilisateur=auteur)
+    return transferees
+
+
+@transaction.atomic
 def affecter_equipe(
     equipe: EquipeChantier, element, *, createur=None
 ) -> tuple[AffectationEquipeElement, list[dict]]:
-    """Pose l'équipe sur une case : elle vaut pour tout le sous-arbre (§13bis)."""
+    """Pose l'équipe uniquement sur une tâche finale active (feuille de travaux)."""
     if element.projet_id != equipe.projet_id:
         raise ValidationError({"element_id": "Cette case n'appartient pas au projet de l'équipe."})
+    if not element.est_actif:
+        raise ErreurMetier("Cette tâche est désactivée.")
+    if getattr(element, "nature", "TRAVAUX") == "ETUDE":
+        raise ErreurMetier(
+            "Une équipe ouvrière ne peut pas être affectée à une tâche d'étude technique."
+        )
     if not equipe.est_actif:
         raise ErreurMetier("Cette équipe est désactivée.")
+    from apps.projets.selectors.arbre import charger_arbre
+
+    arbre = charger_arbre(element.projet, actifs_seulement=True)
+    noeud = arbre.par_id.get(element.pk)
+    if noeud is None or not arbre.est_feuille(noeud):
+        raise ErreurMetier(
+            "Une équipe ne peut être affectée qu'à une tâche finale active (sans sous-tâches)."
+        )
     if AffectationEquipeElement.objects.filter(equipe=equipe, element=element).exists():
         raise ErreurConflit("Cette équipe est déjà affectée à cette case.")
     affectation = AffectationEquipeElement.objects.create(
         equipe=equipe, element=element, cree_par=createur
     )
-    from apps.projets.selectors.arbre import charger_arbre
-
-    arbre = charger_arbre(element.projet)
-    titulaire = arbre.titulaire_id(arbre.par_id[element.pk])
+    titulaire = arbre.titulaire_id(noeud)
     avertissements = []
     if titulaire != equipe.entreprise_partenaire_id:
         avertissements.append(

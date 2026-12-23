@@ -11,7 +11,7 @@ from .alerte_retard import AlerteRetard, NiveauAlerteRetard, StatutAlerteRetard
 from .categorie_alerte import CategorieAlerte, ModeleCategorieAlerte, TypeAlerteConfig
 from .arret_chantier import ArretChantier
 from .avenant import Avenant
-from .calendrier import ExceptionCalendrier, SemaineType
+from .calendrier import CalendrierProjet, CycleRotationEquipe, ExceptionCalendrier, SemaineType
 from .contrat import ProjetContrat
 from .courbe import PointAvancement
 from .decoupage import (
@@ -45,7 +45,9 @@ __all__ = [
     "AlerteRetard",
     "ArretChantier",
     "Avenant",
+    "CalendrierProjet",
     "CategorieAlerte",
+    "CycleRotationEquipe",
     "Dependance",
     "Element",
     "EquipeChantier",

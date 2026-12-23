@@ -19,7 +19,10 @@ from apps.accounts.views import (
     ReinitialisationView,
     AvatarProfilView,
     ChangerMotDePasseView,
+    MesAppareilsListView,
+    MonAppareilDetailView,
     ProfilView,
+    RevoquerAutresAppareilsView,
     RenouvellementView,
     RoleDetailUpdateView,
     RoleListCreateView,
@@ -39,6 +42,17 @@ urlpatterns = [
     path("auth/profil/", ProfilView.as_view(), name="auth-profil"),
     path("auth/profil/mot-de-passe/", ChangerMotDePasseView.as_view(), name="auth-profil-mot-de-passe"),
     path("auth/profil/avatar/", AvatarProfilView.as_view(), name="auth-profil-avatar"),
+    path("auth/profil/appareils/", MesAppareilsListView.as_view(), name="auth-profil-appareils"),
+    path(
+        "auth/profil/appareils/revoquer-autres/",
+        RevoquerAutresAppareilsView.as_view(),
+        name="auth-profil-appareils-revoquer-autres",
+    ),
+    path(
+        "auth/profil/appareils/<uuid:pk>/",
+        MonAppareilDetailView.as_view(),
+        name="auth-profil-appareil-detail",
+    ),
     path("utilisateurs/moi/", ProfilView.as_view(), name="utilisateur-moi"),
     path("invitations/", InvitationListCreateView.as_view(), name="invitations-liste-creer"),
     path(

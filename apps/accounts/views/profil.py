@@ -27,7 +27,10 @@ from apps.accounts.services.profil import (
 __all__ = [
     "AvatarProfilView",
     "ChangerMotDePasseView",
+    "MesAppareilsListView",
+    "MonAppareilDetailView",
     "ProfilView",
+    "RevoquerAutresAppareilsView",
 ]
 
 
@@ -142,3 +145,74 @@ class AvatarProfilView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+def _session_courante(request) -> str:
+    jeton = getattr(request, "auth", None)
+    if jeton is not None and hasattr(jeton, "get"):
+        return str(jeton.get("sid") or "")
+    return ""
+
+
+class MesAppareilsListView(APIView):
+    """`GET /api/v1/auth/profil/appareils/` — liste des appareils connectés."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Lister mes appareils connectés",
+        tags=["profil"],
+    )
+    def get(self, request):
+        from apps.accounts.serializers.appareil import AppareilSerializer
+        from apps.accounts.services.appareils import lister_appareils_utilisateur
+
+        sid = _session_courante(request)
+        appareils = lister_appareils_utilisateur(request.user, session_courante_id=sid)
+        return Response(
+            AppareilSerializer(
+                appareils, many=True, context={"session_courante_id": sid}
+            ).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class MonAppareilDetailView(APIView):
+    """`DELETE /api/v1/auth/profil/appareils/<uuid:pk>/` — révoquer un appareil."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Déconnecter et révoquer un appareil",
+        tags=["profil"],
+        responses={204: None},
+    )
+    def delete(self, request, pk):
+        from apps.accounts.services.appareils import revoquer_appareil
+
+        sid = _session_courante(request)
+        appareil = revoquer_appareil(
+            request.user, pk, session_courante_id=sid, request=request
+        )
+        if appareil is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class RevoquerAutresAppareilsView(APIView):
+    """`POST /api/v1/auth/profil/appareils/revoquer-autres/` — déconnecter les autres appareils."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Déconnecter tous mes autres appareils",
+        tags=["profil"],
+    )
+    def post(self, request):
+        from apps.accounts.services.appareils import revoquer_autres_appareils
+
+        sid = _session_courante(request)
+        nb = revoquer_autres_appareils(
+            request.user, session_courante_id=sid, request=request
+        )
+        return Response({"revoques": nb}, status=status.HTTP_200_OK)

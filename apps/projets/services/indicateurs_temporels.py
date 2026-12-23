@@ -14,7 +14,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from apps.projets.services.calendrier_ouvre import calendrier_entreprise
+from apps.projets.services.calendrier_ouvre import calendrier_entreprise, calendrier_projet
 from apps.projets.services.sante_calculs import (
     calculer_avancement_temporel_element,
     calculer_avancement_temporel_projet,
@@ -75,7 +75,7 @@ def indicateurs_temporels_projet(
     cal = calendrier
     if cal is None:
         debut, fin = _extraire_bornes_dates_projet(projet, date_ref)
-        cal = calendrier_entreprise(debut, fin)
+        cal = calendrier_projet(projet, debut, fin)
 
     av_temp, _ = calculer_avancement_temporel_projet(projet, date_ref, cal)
     delta = calculer_delta_projet(projet, date_ref, cal)

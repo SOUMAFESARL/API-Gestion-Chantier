@@ -81,6 +81,12 @@ REGISTRE: dict[str, DefPermission] = {
             3,
             "Configurer les catégories et seuils d'alertes",
         ),
+        DefPermission(
+            "projets.poids_nul_gerer",
+            "projets",
+            2,
+            "Attribuer un poids nul à des éléments du découpage",
+        ),
         DefPermission("chantier.lire", "chantier", 1, "Consulter les rapports"),
         DefPermission("chantier.rediger", "chantier", 2, "Rédiger et soumettre un rapport"),
         DefPermission("chantier.valider", "chantier", 3, "Valider / rejeter un rapport"),

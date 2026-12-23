@@ -35,6 +35,7 @@ CIBLES: dict[tuple[str, str], str] = {
     ("affectations", "pk"): "projets.AffectationProjet",
     ("arrets-chantier", "pk"): "projets.ArretChantier",
     ("alertes-retard", "pk"): "projets.AlerteRetard",
+    ("categories", "pk"): "projets.CategorieAlerte",
     ("exceptions", "pk"): "projets.ExceptionCalendrier",
     ("main-oeuvre", "pk"): "projets.PersonneMainOeuvre",
     ("listes", "pk"): "projets.ListeValeursEntreprise",
@@ -70,6 +71,8 @@ CIBLES: dict[tuple[str, str], str] = {
     ("documents", "pk"): "ged.Document",
     ("versions", "version_id"): "ged.VersionDocument",
     ("partages", "partage_id"): "ged.PartageDocument",
+    ("etudes", "pk"): "etudes.DossierEtude",
+    ("appareils", "pk"): "accounts.Appareil",
 }
 
 # Paramètres qui ne désignent pas une ligne : une valeur fixe, valable pour toute entreprise.
@@ -80,6 +83,7 @@ VALEURS_FIXES = {
     # Codes d'un espace de noms propre à chaque entreprise (étapes de configuration,
     # référentiels) : A n'atteint que les siens, quel que soit le code.
     "code": "INEXISTANT",
+    "ressource": "projets",
 }
 
 # Routes d'administration de la plateforme : le catalogue n'appartient à aucune entreprise. Le
@@ -111,6 +115,10 @@ CONTROLE_SANS_OBJET = {
     ),
     "api/v1/factures/<uuid:pk>/": "réservée au personnel de l'éditeur (403 pour un client)",
     "api/v1/factures/<uuid:pk>/pdf/": "réservée au personnel de l'éditeur (403 pour un client)",
+    "api/v1/ged/documents/<uuid:pk>/miniature/": (
+        "le document de test est un PDF sans miniature d'image"
+    ),
+    "api/v1/tiers/<uuid:pk>/contrat/": "le tiers de test n'a pas de fichier contrat joint",
 }
 
 # Routes retirées de la suite, chacune avec sa raison.

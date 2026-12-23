@@ -56,7 +56,14 @@ from .collaborateur import (
     ParametresCollaborateurRenvoyerInvitationView,
     ParametresCollaborateurSuspendreView,
 )
-from .profil import AvatarProfilView, ChangerMotDePasseView, ProfilView
+from .profil import (
+    AvatarProfilView,
+    ChangerMotDePasseView,
+    MesAppareilsListView,
+    MonAppareilDetailView,
+    ProfilView,
+    RevoquerAutresAppareilsView,
+)
 from .role import (
     ParametresRoleDetailUpdateView,
     ParametresRoleListCreateView,
@@ -180,6 +187,23 @@ class ConnexionView(APIView):
         corps = emettre_jetons(utilisateur, origine=entree.validated_data["origine"])
         corps["expire_dans"] = duree_acces_en_secondes()
         corps["utilisateur"] = profil_de_connexion(utilisateur)
+
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        from apps.accounts.services.appareils import enregistrer_appareil_connexion
+        from apps.core.ip_restriction import extraire_ip_client
+
+        try:
+            sid_emis = str(RefreshToken(corps["refresh"]).get("sid") or "")
+        except Exception:
+            sid_emis = ""
+        enregistrer_appareil_connexion(
+            utilisateur,
+            session_id=sid_emis,
+            user_agent=request.META.get("HTTP_USER_AGENT", ""),
+            adresse_ip=extraire_ip_client(request) or request.META.get("REMOTE_ADDR"),
+            origine=entree.validated_data["origine"],
+        )
 
         from apps.audit.services import journaliser
         from apps.core.enums import ActionAudit

@@ -27,6 +27,7 @@ from apps.ged.selectors.documents import (
 
 __all__ = [
     "AuteurGedSerializer",
+    "DocumentClassementSerializer",
     "DocumentDepotSerializer",
     "DocumentGedDetailSerializer",
     "DocumentGedSerializer",
@@ -100,6 +101,8 @@ class DocumentGedSerializer(serializers.ModelSerializer):
     origine = serializers.SerializerMethodField()
     source_liaison = serializers.SerializerMethodField()
     est_valide_bpe = serializers.SerializerMethodField()
+    dossier_etude_id = serializers.SerializerMethodField()
+    miniature_url = serializers.SerializerMethodField()
     version_active = serializers.SerializerMethodField()
     nombre_versions = serializers.SerializerMethodField()
     nb_partages_actifs = serializers.SerializerMethodField()
@@ -129,6 +132,8 @@ class DocumentGedSerializer(serializers.ModelSerializer):
             "est_reference",
             "est_automatique",
             "est_valide_bpe",
+            "dossier_etude_id",
+            "miniature_url",
             "origine",
             "source_liaison",
             "version_active",
@@ -199,6 +204,20 @@ class DocumentGedSerializer(serializers.ModelSerializer):
     def get_est_valide_bpe(self, obj: Document) -> bool:
         liaison = extraire_liaison_principale(obj)
         return liaison is not None and liaison.type_source == TypeSourceLiaison.ETUDE_BPE
+
+    def get_dossier_etude_id(self, obj: Document) -> str | None:
+        liaison = extraire_liaison_principale(obj)
+        if liaison is not None and liaison.type_source == TypeSourceLiaison.ETUDE_BPE:
+            return str(liaison.objet_id)
+        return None
+
+    def get_miniature_url(self, obj: Document) -> str | None:
+        from apps.ged.services.miniatures import est_version_image
+
+        version = extraire_version_active(obj)
+        if est_version_image(version):
+            return f"/ged/documents/{obj.pk}/miniature/"
+        return None
 
     @extend_schema_field(VersionDocumentSerializer(allow_null=True))
     def get_version_active(self, obj: Document) -> dict[str, Any] | None:
@@ -304,6 +323,26 @@ class DocumentDepotSerializer(serializers.Serializer):
             copie = data.copy() if hasattr(data, "copy") else dict(data)
             if isinstance(copie.get("categorie"), str):
                 copie["categorie"] = copie["categorie"].strip().upper()
+            if "element" not in copie and "element_id" in copie:
+                copie["element"] = copie["element_id"] or None
+            elif copie.get("element") == "":
+                copie["element"] = None
+            data = copie
+        return super().to_internal_value(data)
+
+
+class DocumentClassementSerializer(serializers.Serializer):
+    """Entrée JSON dédiée au reclassement d'une photo (sans altérer le fichier ni le SHA-256)."""
+
+    categorie_photo = serializers.CharField(
+        max_length=150, required=False, allow_blank=True
+    )
+    element = serializers.UUIDField(required=False, allow_null=True)
+    description = serializers.CharField(max_length=1000, required=False, allow_blank=True)
+
+    def to_internal_value(self, data):
+        if hasattr(data, "get"):
+            copie = data.copy() if hasattr(data, "copy") else dict(data)
             if "element" not in copie and "element_id" in copie:
                 copie["element"] = copie["element_id"] or None
             elif copie.get("element") == "":

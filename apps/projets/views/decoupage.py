@@ -657,12 +657,20 @@ class ProjetDecoupageExporterView(APIView):
         from django.http import HttpResponse
 
         from apps.core.droits import peut_voir_montants
+        from apps.projets.selectors.arbre import charger_arbre
+        from apps.projets.selectors.arbre_api import visibilite
         from apps.projets.services.import_export import exporter_arbre
 
         projet = _projet(request, self, pk)
+        arbre = charger_arbre(projet, actifs_seulement=True)
+        acces = visibilite(arbre, request.user, request)
+        visibles_ids = set(acces)
         format_fichier = "csv" if request.query_params.get("type") == "csv" else "xlsx"
         contenu, type_mime = exporter_arbre(
-            projet, format_fichier, montants_visibles=peut_voir_montants(request.user, request)
+            projet,
+            format_fichier,
+            montants_visibles=peut_voir_montants(request.user, request),
+            elements_visibles_ids=visibles_ids,
         )
         reponse = HttpResponse(contenu, content_type=type_mime)
         nom = f"decoupage-{projet.reference or projet.pk}.{format_fichier}"
@@ -865,6 +873,8 @@ class ProjetElementsView(APIView):
                 Element, pk=donnees.validated_data["parent_id"], projet=projet
             )
         exiger(request.user, "projets.decouper", projet, parent, request=request)
+        if valides.get("poids_nul"):
+            exiger(request.user, "projets.poids_nul_gerer", projet, parent, request=request)
         if CHAMPS_CHIFFRER & set(valides):
             exiger(request.user, "projets.chiffrer", projet, parent, request=request)
         if {"date_debut_prevue", "date_fin_prevue"} & set(valides):
@@ -915,8 +925,10 @@ class ElementDetailView(APIView):
         donnees.is_valid(raise_exception=True)
         valides = dict(donnees.validated_data)
         motif = valides.pop("motif", "")
-        if set(valides) - CHAMPS_CHIFFRER:
+        if set(valides) - CHAMPS_CHIFFRER - {"poids_nul"}:
             exiger(request.user, "projets.decouper", element.projet, element, request=request)
+        if "poids_nul" in valides and bool(valides["poids_nul"]) != bool(element.poids_nul):
+            exiger(request.user, "projets.poids_nul_gerer", element.projet, element, request=request)
         if CHAMPS_CHIFFRER & set(valides):
             exiger(request.user, "projets.chiffrer", element.projet, element, request=request)
         element = gestes.modifier_element(
@@ -956,7 +968,7 @@ class ElementPlanifierView(APIView):
         donnees.is_valid(raise_exception=True)
         if element.date_debut_prevue and element.date_fin_prevue:
             raise ErreurMetier(
-                "Les dates de cette case sont déjà fixées : reprogrammez-les, avec un motif."
+                "Les dates de cette case sont déjà fixées : utilisez la révision des dates prévisionnelles."
             )
         v = donnees.validated_data
         resultat = planifier_element(

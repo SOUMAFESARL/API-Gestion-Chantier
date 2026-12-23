@@ -22,6 +22,7 @@ from apps.chantier.views.journal import (
 )
 from apps.chantier.views.synthese import (
     SyntheseApprouverView,
+    SynthesePdfView,
     SyntheseRedactionView,
     SyntheseRejeterView,
     SyntheseSoumettreView,
@@ -32,6 +33,7 @@ from apps.chantier.views.synthese import (
 app_name = "journal_chantier"
 urlpatterns = [
     path("syntheses/", SyntheseView.as_view(), name="synthese"),
+    path("syntheses/pdf/", SynthesePdfView.as_view(), name="synthese-pdf"),
     path("syntheses/suivi/", SyntheseSuiviView.as_view(), name="synthese-suivi"),
     path("syntheses/redaction/", SyntheseRedactionView.as_view(), name="synthese-redaction"),
     path("syntheses/soumettre/", SyntheseSoumettreView.as_view(), name="synthese-soumettre"),

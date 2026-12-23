@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 
 from django.db import IntegrityError, transaction
@@ -23,7 +24,32 @@ from apps.core.exceptions import ErreurConflit
 from apps.projets.models import Avenant, Element, Projet
 from apps.projets.services.durees import duree_en_jours_approx
 
-__all__ = ["avenant_en_dict", "enregistrer_avenant", "recalculer_avenants", "retirer_avenant"]
+__all__ = [
+    "avenant_en_dict",
+    "enregistrer_avenant",
+    "prochain_numero_avenant",
+    "recalculer_avenants",
+    "retirer_avenant",
+]
+
+_MOTIF_NUMERO_AVENANT = re.compile(r"^AV-(\d+)$", re.IGNORECASE)
+
+
+def prochain_numero_avenant(projet: Projet) -> str:
+    """Calcule le prochain numéro incrémental d'avenant pour ce projet (`AV-01`, `AV-02`…)."""
+    numeros = list(
+        Avenant.objects.filter(projet=projet).values_list("numero", flat=True)
+    )
+    existants = {str(n).strip().upper() for n in numeros if n}
+    max_suffixe = 0
+    for numero in existants:
+        match = _MOTIF_NUMERO_AVENANT.match(numero)
+        if match:
+            max_suffixe = max(max_suffixe, int(match.group(1)))
+    candidat = max(max_suffixe, len(existants)) + 1
+    while f"AV-{candidat:02d}".upper() in existants:
+        candidat += 1
+    return f"AV-{candidat:02d}"
 
 
 def recalculer_avenants(projet: Projet) -> None:
@@ -81,7 +107,7 @@ def _tracer(avenant, auteur, action, valeur):
 def enregistrer_avenant(
     projet: Projet,
     *,
-    numero: str,
+    numero: str = "",
     date_signature,
     objet: str,
     annees_accordees: int = 0,
@@ -137,9 +163,14 @@ def enregistrer_avenant(
     valider_fichier_contrat(document)
     valider_fichier_contrat(ordre_service)
 
+    numero_final = (numero or "").strip()
+    if not numero_final:
+        Projet.objects.select_for_update().get(pk=projet.pk)
+        numero_final = prochain_numero_avenant(projet)
+
     avenant = Avenant(
         projet=projet,
-        numero=numero.strip(),
+        numero=numero_final,
         date_signature=date_signature,
         objet=objet.strip(),
         annees_accordees=annees_accordees or 0,
@@ -152,7 +183,7 @@ def enregistrer_avenant(
         with transaction.atomic():
             avenant.save()
     except IntegrityError:
-        raise ErreurConflit(_(f"L'avenant n° {numero} existe déjà sur ce projet.")) from None
+        raise ErreurConflit(_(f"L'avenant n° {numero_final} existe déjà sur ce projet.")) from None
 
     ext_doc = Path(document.name).suffix.lower()
     avenant.document_nom = document.name[:255]
@@ -214,7 +245,7 @@ def retirer_avenant(avenant: Avenant, auteur=None) -> None:
 
 
 def avenant_en_dict(avenant: Avenant, *, montants_visibles: bool) -> dict:
-    return {
+    donnees = {
         "id": str(avenant.pk),
         "numero": avenant.numero,
         "date_signature": avenant.date_signature,
@@ -222,7 +253,6 @@ def avenant_en_dict(avenant: Avenant, *, montants_visibles: bool) -> dict:
         "annees_accordees": avenant.annees_accordees,
         "mois_accordes": avenant.mois_accordes,
         "jours_accordes": avenant.jours_accordes,
-        "montant": avenant.montant if montants_visibles else None,
         "porte_sur": "CASES" if avenant.elements.exists() else "PROJET",
         "cases": [
             {"id": str(e.pk), "libelle": e.libelle}
@@ -240,3 +270,6 @@ def avenant_en_dict(avenant: Avenant, *, montants_visibles: bool) -> dict:
         else None,
         "cree_le": avenant.cree_le,
     }
+    if montants_visibles:
+        donnees["montant"] = avenant.montant
+    return donnees

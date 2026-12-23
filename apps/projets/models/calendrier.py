@@ -34,10 +34,32 @@ __all__ = [
     "HEURE_DEBUT_DEFAUT",
     "HEURE_FIN_DEFAUT",
     "JOURS_SEMAINE",
+    "POSTES_DEFAUT_PROJET",
+    "CalendrierProjet",
+    "CycleRotationEquipe",
     "ExceptionCalendrier",
+    "RegimeRotation",
     "SemaineType",
     "horaires_travail_par_defaut",
 ]
+
+POSTES_DEFAUT_PROJET: tuple[dict, ...] = (
+    {
+        "code": "JOUR",
+        "libelle": "Poste de jour",
+        "debut": "07:30",
+        "fin": "17:00",
+        "chevauche_minuit": False,
+    },
+)
+
+
+class RegimeRotation(models.TextChoices):
+    STANDARD = "STANDARD", _("Horaire standard")
+    DEUX_HUIT = "2X8", _("Postes 2x8")
+    TROIS_HUIT = "3X8", _("Postes 3x8")
+    CONTINU = "CONTINU", _("Travail continu")
+    PERSONNALISE = "PERSONNALISE", _("Personnalisé")
 
 JOURS_SEMAINE: tuple[str, ...] = (
     "lundi",
@@ -120,27 +142,30 @@ class SemaineType(ModeleEntreprise):
             jours.add(6)
         return frozenset(jours)
 
-    def horaires_normalises(self) -> dict[str, dict[str, str]]:
-        """Rend les horaires de travail complets pour les 7 jours avec repli sur 07:30-17:00."""
+    def horaires_normalises(self) -> dict[str, dict[str, object]]:
+        """Rend les horaires de travail complets pour les 7 jours (supporte le travail de nuit)."""
         brut = self.horaires_travail if isinstance(self.horaires_travail, dict) else {}
-        resultat: dict[str, dict[str, str]] = {}
+        resultat: dict[str, dict[str, object]] = {}
         for jour in JOURS_SEMAINE:
             entree = brut.get(jour) if isinstance(brut.get(jour), dict) else {}
-            debut = str(entree.get("debut") or HEURE_DEBUT_DEFAUT).strip()
-            fin = str(entree.get("fin") or HEURE_FIN_DEFAUT).strip()
+            debut = str(entree.get("debut") or HEURE_DEBUT_DEFAUT).strip() or HEURE_DEBUT_DEFAUT
+            fin = str(entree.get("fin") or HEURE_FIN_DEFAUT).strip() or HEURE_FIN_DEFAUT
+            chevauche = bool(entree.get("chevauche_minuit")) or (fin < debut)
             resultat[jour] = {
-                "debut": debut or HEURE_DEBUT_DEFAUT,
-                "fin": fin or HEURE_FIN_DEFAUT,
+                "debut": debut,
+                "fin": fin,
+                "chevauche_minuit": chevauche,
             }
         return resultat
 
-    def horaires_du_jour(self, jour: date) -> dict[str, str]:
-        """Rend `{'heure_debut': 'HH:MM', 'heure_fin': 'HH:MM'}` pour la date donnée."""
+    def horaires_du_jour(self, jour: date) -> dict[str, object]:
+        """Rend les horaires (`heure_debut`, `heure_fin`, `chevauche_minuit`) du jour."""
         nom_jour = JOURS_SEMAINE[jour.weekday()]
         plage = self.horaires_normalises()[nom_jour]
         return {
-            "heure_debut": plage["debut"],
-            "heure_fin": plage["fin"],
+            "heure_debut": str(plage["debut"]),
+            "heure_fin": str(plage["fin"]),
+            "chevauche_minuit": bool(plage["chevauche_minuit"]),
         }
 
     @classmethod
@@ -187,3 +212,143 @@ class ExceptionCalendrier(ModeleEntreprise):
     def __str__(self) -> str:
         statut = "ouvré" if self.ouvre else "non ouvré"
         return f"{self.date} ({statut}) : {self.motif}"
+
+
+def _postes_travail_defaut() -> list[dict]:
+    return [dict(p) for p in POSTES_DEFAUT_PROJET]
+
+
+class CalendrierProjet(ModeleEntreprise):
+    """Surcharge de calendrier propre à un projet (postes, horaires de nuit, rotations)."""
+
+    projet = models.OneToOneField(
+        "projets.Projet",
+        on_delete=models.CASCADE,
+        related_name="calendrier_projet",
+        verbose_name=_("projet"),
+    )
+    herite_entreprise = models.BooleanField(_("hérite de l'entreprise"), default=True)
+    lundi = models.BooleanField(_("lundi"), default=True)
+    mardi = models.BooleanField(_("mardi"), default=True)
+    mercredi = models.BooleanField(_("mercredi"), default=True)
+    jeudi = models.BooleanField(_("jeudi"), default=True)
+    vendredi = models.BooleanField(_("vendredi"), default=True)
+    samedi = models.BooleanField(_("samedi"), default=False)
+    dimanche = models.BooleanField(_("dimanche"), default=False)
+    regime_rotation = models.CharField(
+        _("régime de rotation"),
+        max_length=20,
+        choices=RegimeRotation.choices,
+        default=RegimeRotation.STANDARD,
+    )
+    postes_travail = models.JSONField(
+        _("postes de travail"),
+        default=_postes_travail_defaut,
+        blank=True,
+    )
+    exceptions_locales = models.JSONField(
+        _("exceptions locales"),
+        default=list,
+        blank=True,
+    )
+
+    class Meta:
+        db_table = "calendrier_projet"
+        verbose_name = _("calendrier de projet")
+        verbose_name_plural = _("calendriers de projet")
+
+    def __str__(self) -> str:
+        return f"Calendrier — {self.projet}"
+
+    def jours_travailles(self) -> frozenset[int]:
+        jours = set()
+        for idx, nom in enumerate(JOURS_SEMAINE):
+            if getattr(self, nom):
+                jours.add(idx)
+        return frozenset(jours)
+
+    def exceptions_dict(self) -> dict[date, bool]:
+        resultat: dict[date, bool] = {}
+        for entree in self.exceptions_locales or []:
+            if not isinstance(entree, dict):
+                continue
+            raw = entree.get("date")
+            if not raw:
+                continue
+            try:
+                d = date.fromisoformat(str(raw))
+            except ValueError:
+                continue
+            resultat[d] = bool(entree.get("ouvre", False))
+        return resultat
+
+    def postes_normalises(self) -> list[dict]:
+        postes = self.postes_travail if isinstance(self.postes_travail, list) else []
+        resultat = []
+        for p in postes:
+            if not isinstance(p, dict):
+                continue
+            debut = str(p.get("debut") or HEURE_DEBUT_DEFAUT).strip() or HEURE_DEBUT_DEFAUT
+            fin = str(p.get("fin") or HEURE_FIN_DEFAUT).strip() or HEURE_FIN_DEFAUT
+            chevauche = bool(p.get("chevauche_minuit")) or (fin < debut)
+            resultat.append(
+                {
+                    "code": str(p.get("code") or "JOUR").strip().upper(),
+                    "libelle": str(p.get("libelle") or "Poste de travail").strip(),
+                    "debut": debut,
+                    "fin": fin,
+                    "chevauche_minuit": chevauche,
+                }
+            )
+        return resultat or _postes_travail_defaut()
+
+    def horaires_du_jour(self, jour: date) -> dict[str, object]:
+        poste = self.postes_normalises()[0]
+        return {
+            "heure_debut": poste["debut"],
+            "heure_fin": poste["fin"],
+            "chevauche_minuit": bool(poste["chevauche_minuit"]),
+        }
+
+
+class CycleRotationEquipe(ModeleEntreprise):
+    """Horaires, poste (jour/nuit) et cycle de rotation ON/OFF d'une équipe de chantier."""
+
+    equipe = models.OneToOneField(
+        "projets.EquipeChantier",
+        on_delete=models.CASCADE,
+        related_name="cycle_rotation",
+        verbose_name=_("équipe"),
+    )
+    actif = models.BooleanField(_("rotation active"), default=False)
+    poste_travail = models.CharField(_("poste de travail"), max_length=30, default="JOUR")
+    heure_debut = models.CharField(_("heure de début"), max_length=5, default=HEURE_DEBUT_DEFAUT)
+    heure_fin = models.CharField(_("heure de fin"), max_length=5, default=HEURE_FIN_DEFAUT)
+    chevauche_minuit = models.BooleanField(_("chevauche minuit"), default=False)
+    jours_on = models.PositiveSmallIntegerField(_("jours travaillés (ON)"), default=5)
+    jours_off = models.PositiveSmallIntegerField(_("jours de repos (OFF)"), default=2)
+    date_reference = models.DateField(
+        _("date de début de cycle"),
+        null=True,
+        blank=True,
+    )
+
+    class Meta:
+        db_table = "cycle_rotation_equipe"
+        verbose_name = _("cycle de rotation d'équipe")
+        verbose_name_plural = _("cycles de rotation d'équipe")
+
+    def __str__(self) -> str:
+        return f"Rotation — {self.equipe} ({self.jours_on}ON/{self.jours_off}OFF)"
+
+    def est_en_poste(self, jour: date) -> bool:
+        """Indique si l'équipe est en période ON à la date donnée."""
+        if not self.actif or self.date_reference is None:
+            return True
+        if self.jours_on <= 0:
+            return False
+        if self.jours_off <= 0:
+            return True
+        cycle = self.jours_on + self.jours_off
+        position = (jour - self.date_reference).days % cycle
+        return position < self.jours_on

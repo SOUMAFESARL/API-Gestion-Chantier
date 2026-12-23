@@ -173,6 +173,8 @@ class ElementCreationSerializer(serializers.Serializer):
     nature = serializers.ChoiceField(
         choices=NatureElement.choices, required=False, default=NatureElement.TRAVAUX
     )
+    poids_nul = serializers.BooleanField(required=False, default=False)
+    suivre_au_journal = serializers.BooleanField(required=False, default=True)
     mode_mesure = serializers.ChoiceField(choices=ModeMesure.choices, required=False)
     unite = serializers.ChoiceField(
         choices=UniteMesure.choices, required=False, allow_blank=True, allow_null=True
@@ -204,6 +206,8 @@ class ElementModificationSerializer(serializers.Serializer):
     libelle = serializers.CharField(max_length=200, required=False)
     code = serializers.CharField(max_length=30, required=False, allow_blank=True)
     nature = serializers.ChoiceField(choices=NatureElement.choices, required=False)
+    poids_nul = serializers.BooleanField(required=False)
+    suivre_au_journal = serializers.BooleanField(required=False)
     ordre = serializers.IntegerField(required=False, min_value=0)
     mode_mesure = serializers.ChoiceField(choices=ModeMesure.choices, required=False)
     unite = serializers.ChoiceField(choices=UniteMesure.choices, required=False, allow_null=True)
@@ -260,6 +264,8 @@ class EnfantDetailSerializer(serializers.Serializer):
     libelle = serializers.CharField(max_length=200)
     code = serializers.CharField(max_length=30, required=False, allow_blank=True)
     nature = serializers.ChoiceField(choices=NatureElement.choices, required=False)
+    poids_nul = serializers.BooleanField(required=False)
+    suivre_au_journal = serializers.BooleanField(required=False)
     mode_mesure = serializers.ChoiceField(choices=ModeMesure.choices, required=False)
     unite = serializers.ChoiceField(choices=UniteMesure.choices, required=False)
     quantite_prevue = serializers.DecimalField(

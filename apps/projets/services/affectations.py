@@ -85,6 +85,72 @@ class RoleUniqueDejaTenu(ErreurConflit):
     )
 
 
+class PerimetreChefChantierConflit(ErreurConflit):
+    code_metier = "perimetre_cc_conflit"
+    default_detail = (
+        "Les périmètres des chefs de chantier sur un même projet doivent être exclusifs."
+    )
+
+
+def verifier_perimetres_exclusifs_cc(
+    projet,
+    utilisateur,
+    role_projet,
+    perimetres: list[Element],
+    *,
+    affectation_id=None,
+    exclure_affectation_id=None,
+) -> None:
+    """Garantit que plusieurs chefs de chantier (CC) sur un projet ont des périmètres exclusifs."""
+    if (role_projet or "").upper() != RoleProjet.CHEF_CHANTIER:
+        return
+    autres_qs = titulaires_en_cours(projet, RoleProjet.CHEF_CHANTIER).exclude(
+        utilisateur=utilisateur
+    )
+    if affectation_id:
+        autres_qs = autres_qs.exclude(pk=affectation_id)
+    if exclure_affectation_id:
+        autres_qs = autres_qs.exclude(pk=exclure_affectation_id)
+    autres = list(autres_qs.prefetch_related("perimetres"))
+    if not autres:
+        return
+    if not perimetres:
+        raise PerimetreChefChantierConflit(
+            "Plusieurs chefs de chantier sont affectés à ce projet : définissez un périmètre "
+            "exclusif (au moins une case du découpage) pour ce chef de chantier."
+        )
+    from apps.chantier.services.fonctions import perimetres_se_recouvrent
+
+    chemins_nouveaux = tuple(e.chemin for e in perimetres)
+    for autre in autres:
+        cases_autre = [c for c in autre.perimetres.all() if c.supprime_le is None]
+        chemins_autre = tuple(c.chemin for c in cases_autre)
+        if not chemins_autre:
+            raise PerimetreChefChantierConflit(
+                f"{_nom(autre.utilisateur)} couvre actuellement tout le projet : attribuez-lui "
+                "d'abord un périmètre précis avant d'affecter un autre chef de chantier.",
+                details={"conflit_avec": _nom(autre.utilisateur), "tout_le_projet": True},
+            )
+        if perimetres_se_recouvrent(chemins_nouveaux, chemins_autre):
+            conflits_libelles = [
+                c.libelle
+                for c in cases_autre
+                if any(
+                    c.chemin.startswith(cn) or cn.startswith(c.chemin)
+                    for cn in chemins_nouveaux
+                )
+            ]
+            raise PerimetreChefChantierConflit(
+                f"Périmètre en conflit avec {_nom(autre.utilisateur)} "
+                f"({', '.join(conflits_libelles[:3])}). Les périmètres des chefs de chantier "
+                "doivent être exclusifs.",
+                details={
+                    "conflit_avec": _nom(autre.utilisateur),
+                    "elements_en_conflit": conflits_libelles,
+                },
+            )
+
+
 def _nom(utilisateur) -> str:
     return f"{utilisateur.prenom} {utilisateur.nom}".strip() or utilisateur.email
 
@@ -292,6 +358,7 @@ def affecter_collaborateur_projet(
     date_debut_effective = date_debut or _aujourdhui_chantier()
     perimetres = resoudre_perimetres(projet, perimetres_ids)
     verifier_role_unique(projet, utilisateur, role_projet)
+    verifier_perimetres_exclusifs_cc(projet, utilisateur, role_projet, perimetres)
 
     with transaction.atomic():
         affectation = AffectationProjet.tous_objets.filter(
@@ -388,6 +455,17 @@ def remplacer_titulaire(
     if ancien is not None:
         if ancien.utilisateur_id == utilisateur.pk:
             raise RequeteRefusee("Cette personne tient déjà ce rôle sur le projet.")
+    perimetres_nouveaux = resoudre_perimetres(
+        projet, perimetres_ids if perimetres_ids is not None else []
+    )
+    verifier_perimetres_exclusifs_cc(
+        projet,
+        utilisateur,
+        role.code,
+        perimetres_nouveaux,
+        exclure_affectation_id=ancien.pk if ancien else None,
+    )
+    if ancien is not None:
         ancien.est_actif = False
         ancien.date_fin = jour
         ancien.save(update_fields=["est_actif", "date_fin", "modifie_le"])
@@ -447,6 +525,18 @@ def modifier_affectation_projet(
     if actif_final:
         verifier_role_unique(
             affectation.projet, affectation.utilisateur, role_final, affectation_id=affectation.pk
+        )
+        perimetres_effectifs = (
+            perimetres
+            if perimetres is not None
+            else list(affectation.perimetres.filter(supprime_le__isnull=True))
+        )
+        verifier_perimetres_exclusifs_cc(
+            affectation.projet,
+            affectation.utilisateur,
+            role_final,
+            perimetres_effectifs,
+            affectation_id=affectation.pk,
         )
 
     quitte_role = nouveau_actif is False or (

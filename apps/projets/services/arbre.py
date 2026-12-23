@@ -206,10 +206,12 @@ def _recalculer(projet) -> None:
 
 
 def _transferer_liens(ancienne_feuille, auteur) -> None:
-    """Une feuille liée devient un parent : ses nouvelles feuilles reprennent ses liens."""
+    """Une feuille liée devient un parent : ses nouvelles feuilles reprennent ses liens et équipes."""
     from apps.projets.services.dependances import transferer_liens_aux_feuilles
+    from apps.projets.services.equipes import transferer_affectations_equipes_aux_feuilles
 
     transferer_liens_aux_feuilles(ancienne_feuille, auteur=auteur)
+    transferer_affectations_equipes_aux_feuilles(ancienne_feuille, auteur=auteur)
 
 
 def _retirer_liens(element, auteur, evenement: str) -> None:
@@ -370,7 +372,15 @@ def modifier_element(
     if "mode_execution" in donnees:
         _verifier_mode_modifiable(arbre, element, donnees["mode_execution"] or "")
 
-    for nom in (*CHAMPS_MESURE, *CHAMPS_MONTANTS, "mode_execution", "type_bordereau", "nature"):
+    for nom in (
+        *CHAMPS_MESURE,
+        *CHAMPS_MONTANTS,
+        "mode_execution",
+        "type_bordereau",
+        "nature",
+        "poids_nul",
+        "suivre_au_journal",
+    ):
         if nom not in donnees:
             continue
         valeur = donnees[nom]

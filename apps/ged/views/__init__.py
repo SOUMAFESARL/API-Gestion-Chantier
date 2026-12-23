@@ -1,8 +1,10 @@
 """Views du module « ged »."""
 
 from apps.ged.views.documents import (
+    DocumentClassementView,
     DocumentDetailView,
     DocumentListCreateView,
+    DocumentMiniatureView,
     DocumentTelechargerView,
     DocumentVersionsView,
     DocumentVersionTelechargerView,
@@ -17,9 +19,11 @@ from apps.ged.views.partages import (
 from apps.ged.views.public import PartagePublicDetailView, PartagePublicTelechargerView
 
 __all__ = [
+    "DocumentClassementView",
     "DocumentDetailView",
     "DocumentHistoriqueView",
     "DocumentListCreateView",
+    "DocumentMiniatureView",
     "DocumentPartagesView",
     "DocumentTelechargerView",
     "DocumentVersionTelechargerView",

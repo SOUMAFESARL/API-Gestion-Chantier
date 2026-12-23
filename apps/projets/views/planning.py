@@ -676,10 +676,13 @@ class ProjetCourbeView(APIView):
         projet = get_object_or_404(Projet, pk=pk)
         self.check_object_permissions(request, projet)
         element = None
-        if request.query_params.get("element"):
+        element_param = request.query_params.get("element") or request.query_params.get(
+            "element_id"
+        )
+        if element_param:
             element = get_object_or_404(
                 Element,
-                pk=request.query_params["element"],
+                pk=element_param,
                 projet=projet,
                 est_actif=True,
             )

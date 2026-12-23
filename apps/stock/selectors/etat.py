@@ -13,6 +13,7 @@ from apps.core.enums import (
     SourceMouvementStock,
     StatutBonCommande,
     StatutDemandeAppro,
+    StatutReceptionChantier,
     StatutTransfertStock,
     TypeMouvementStock,
 )
@@ -41,6 +42,7 @@ __all__ = [
     "lister_etat_stock",
     "solde_article_chantier",
     "soldes_articles_projet_et_catalogue",
+    "stock_en_attente_reception_article",
 ]
 
 
@@ -1014,8 +1016,32 @@ def lister_etat_stock(user, request=None) -> dict:
     return charge
 
 
+def stock_en_attente_reception_article(projet_id, article_id) -> Decimal:
+    """Quantité reçue sur un chantier mais pas encore entrée en stock (BRV non finalisé)."""
+    from apps.stock.models import LigneReception
+
+    statuts_en_attente = (
+        StatutReceptionChantier.EN_ATTENTE_VALIDATION_CT,
+        StatutReceptionChantier.EN_ATTENTE_VALIDATION_CP,
+        StatutReceptionChantier.VALIDE_WORKFLOW,
+    )
+    lignes = LigneReception.objects.filter(
+        reception__bon_commande__projet_id=projet_id,
+        reception__supprime_le__isnull=True,
+        reception__statut__in=statuts_en_attente,
+        article_id=article_id,
+    ).only("quantite_recue")
+    total = Decimal("0.000")
+    for lig in lignes:
+        if lig.quantite_recue:
+            total += lig.quantite_recue
+    return total
+
+
 def soldes_articles_projet_et_catalogue(projet) -> dict[str, list[dict]]:
-    """Retourne les articles en stock sur un projet (> 0) et le catalogue actif complet."""
+    """Retourne les articles en stock ou en attente de réception et le catalogue actif complet."""
+    from apps.stock.models import LigneReception
+
     articles = list(ArticleCatalogue.objects.filter(est_actif=True).order_by("designation", "code"))
     articles_par_id = {str(a.pk): a for a in articles}
     soldes_bruts = (
@@ -1025,12 +1051,27 @@ def soldes_articles_projet_et_catalogue(projet) -> dict[str, list[dict]]:
     )
     soldes_map = {s["article_id"]: s for s in soldes_bruts}
 
+    statuts_en_attente = (
+        StatutReceptionChantier.EN_ATTENTE_VALIDATION_CT,
+        StatutReceptionChantier.EN_ATTENTE_VALIDATION_CP,
+        StatutReceptionChantier.VALIDE_WORKFLOW,
+    )
+    en_attente_map: dict[str, Decimal] = defaultdict(lambda: Decimal("0.000"))
+    for lig in LigneReception.objects.filter(
+        reception__bon_commande__projet_id=projet.pk,
+        reception__supprime_le__isnull=True,
+        reception__statut__in=statuts_en_attente,
+    ).only("article_id", "quantite_recue"):
+        if lig.quantite_recue:
+            en_attente_map[str(lig.article_id)] += lig.quantite_recue
+
     materiaux_en_stock: list[dict] = []
     catalogue_articles: list[dict] = []
     for art in articles:
         art_id = str(art.pk)
         info = soldes_map.get(art_id)
         solde = float(info["quantite"]) if info else 0.0
+        en_attente = float(en_attente_map.get(art_id, Decimal("0.000")))
         seuil_info = info.get("seuil_minimum") if info else None
         seuil = float(seuil_info if seuil_info is not None else (art.seuil_alerte_defaut or 0))
         entree = {
@@ -1040,10 +1081,12 @@ def soldes_articles_projet_et_catalogue(projet) -> dict[str, list[dict]]:
             "categorie": art.categorie,
             "unite": art.unite_mesure,
             "stock_debut": solde,
+            "stock_en_attente_reception": en_attente,
+            "en_attente_validation_reception": en_attente > 0,
             "seuil_alerte": seuil,
         }
         catalogue_articles.append(entree)
-        if solde > 0:
+        if solde > 0 or en_attente > 0:
             materiaux_en_stock.append(entree)
 
     return {

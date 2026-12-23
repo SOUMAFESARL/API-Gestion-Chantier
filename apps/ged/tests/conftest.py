@@ -157,7 +157,7 @@ def django_db_setup(django_db_setup, django_db_blocker):
     with django_db_blocker.unblock():
         from apps.catalogue.models import ModeleRole
 
-        if not ModeleRole._base_manager.exists():
+        if not ModeleRole._base_manager.exists() and not Entreprise.objects.exists():
             call_command("ensemencer_plateforme")
         call_command("synchroniser_catalogue_permissions")
         for slug, raison in (

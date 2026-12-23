@@ -360,6 +360,8 @@ def _servir_fichier_version(
     document: Document,
     version: VersionDocument,
 ) -> FileResponse:
+    from apps.ged.services.miniatures import est_apercu_inline_autorise
+
     if not version.fichier:
         raise NotFound(_("Le fichier de cette version est indisponible."))
     try:
@@ -367,7 +369,8 @@ def _servir_fichier_version(
     except FileNotFoundError as exc:
         raise NotFound(_("Le fichier demandé est introuvable sur le stockage.")) from exc
 
-    inline = request.query_params.get("inline") in {"1", "true", "oui"}
+    inline_demande = request.query_params.get("inline") in {"1", "true", "oui"}
+    inline = inline_demande and est_apercu_inline_autorise(version)
     nom_fichier = version.nom_fichier_affiche or f"{document.nom}_{version.numero}"
     if not inline:
         journaliser_evenement_ged(
@@ -389,6 +392,74 @@ def _servir_fichier_version(
         reponse["Content-Security-Policy"] = "sandbox"
         reponse["X-Content-Type-Options"] = "nosniff"
     return reponse
+
+
+class DocumentMiniatureView(APIView):
+    """`GET /api/v1/ged/documents/{id}/miniature/` — vignette JPEG dérivée pour les images."""
+
+    permission_classes = [IsAuthenticated, PeutTelechargerDocument]
+
+    @extend_schema(
+        tags=TAGS,
+        summary="Récupérer la miniature JPEG d'une image/photo GED",
+        responses={(200, "image/jpeg"): OpenApiTypes.BINARY},
+    )
+    def get(self, request, pk):
+        from django.http import HttpResponse
+
+        from apps.ged.services.miniatures import obtenir_ou_generer_miniature
+
+        document = get_object_or_404(queryset_documents_base(), pk=pk)
+        self.check_object_permissions(request, document)
+        version = extraire_version_active(document)
+        if version is None:
+            raise NotFound(_("Aucune version disponible pour ce document."))
+        resultat = obtenir_ou_generer_miniature(version)
+        if resultat is None:
+            raise NotFound(_("Aucune miniature disponible pour ce type de fichier."))
+        octets, content_type = resultat
+        reponse = HttpResponse(octets, content_type=content_type)
+        reponse["Cache-Control"] = "private, max-age=3600"
+        reponse["X-Content-Type-Options"] = "nosniff"
+        return reponse
+
+
+class DocumentClassementView(APIView):
+    """`PATCH /api/v1/ged/documents/{id}/classement/` — reclassement photo sans altération."""
+
+    permission_classes = [IsAuthenticated, PermissionDocumentParCategorie]
+
+    @extend_schema(
+        tags=TAGS,
+        summary="Reclasser une photo GED (sans modifier le fichier binaire ni son empreinte)",
+        responses={200: DocumentGedSerializer},
+    )
+    def patch(self, request, pk, projet_id=None):
+        from apps.ged.serializers.documents import DocumentClassementSerializer
+
+        qs = queryset_documents_base()
+        if projet_id is not None:
+            qs = qs.filter(projet_id=projet_id)
+        document = get_object_or_404(qs, pk=pk)
+        self.check_object_permissions(request, document)
+
+        entree = DocumentClassementSerializer(data=request.data)
+        entree.is_valid(raise_exception=True)
+        donnees = entree.validated_data
+
+        document = modifier_document(
+            document=document,
+            utilisateur=request.user,
+            description=None if document.est_automatique else donnees.get("description"),
+            categorie_photo=donnees.get("categorie_photo"),
+            element_id=donnees.get("element") if "element" in donnees else ...,
+            request=request,
+        )
+        document = queryset_documents_base().get(pk=document.pk)
+        return Response(
+            DocumentGedSerializer(document, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
 
 
 class StatistiquesGedView(APIView):

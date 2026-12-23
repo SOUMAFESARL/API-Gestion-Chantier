@@ -19,6 +19,7 @@ from apps.tiers.models import Tiers
 __all__ = [
     "AffectationEquipeCreationSerializer",
     "AffectationEquipeSerializer",
+    "EquipeCopierSerializer",
     "EquipeCreationSerializer",
     "EquipeModificationSerializer",
     "EquipeSerializer",
@@ -331,6 +332,15 @@ class EquipeModificationSerializer(serializers.Serializer):
         queryset=Tiers.objects.all(), required=False, allow_null=True
     )
     est_actif = serializers.BooleanField(required=False)
+
+
+class EquipeCopierSerializer(serializers.Serializer):
+    equipe_source_id = serializers.UUIDField()
+    projet_source_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    nouveau_nom = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default=""
+    )
+    copier_membres = serializers.BooleanField(required=False, default=True)
 
 
 class AffectationEquipeCreationSerializer(serializers.Serializer):

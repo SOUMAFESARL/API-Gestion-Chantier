@@ -12,15 +12,22 @@ from rest_framework import serializers
 from apps.core.exceptions import ErreurConflit, ErreurMetier
 from apps.projets.models.calendrier import (
     JOURS_SEMAINE,
+    CalendrierProjet,
+    CycleRotationEquipe,
     ExceptionCalendrier,
+    RegimeRotation,
     SemaineType,
 )
 
 FORMAT_HEURE_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 __all__ = [
+    "CalendrierProjetSerializer",
+    "CalendrierProjetUpdateSerializer",
     "CalendrierQuerySerializer",
     "CalendrierResponseSerializer",
+    "CycleRotationEquipeSerializer",
+    "CycleRotationEquipeUpdateSerializer",
     "ExceptionCalendrierCreateSerializer",
     "ExceptionCalendrierResponseSerializer",
     "JourFerieResponseSerializer",
@@ -112,11 +119,16 @@ class SemaineTypeUpdateSerializer(serializers.Serializer):
                             )
                         }
                     )
-                if fin <= debut:
+                if fin == debut:
                     raise ErreurMetier(
-                        f"L'heure de fin doit être postérieure à l'heure de début ({jour_cle})."
+                        f"L'heure de fin ne peut pas être identique à l'heure de début ({jour_cle})."
                     )
-                fusion[jour_cle] = {"debut": debut, "fin": fin}
+                chevauche = bool(plage.get("chevauche_minuit")) or (fin < debut)
+                fusion[jour_cle] = {
+                    "debut": debut,
+                    "fin": fin,
+                    "chevauche_minuit": chevauche,
+                }
             attrs["horaires_travail"] = fusion
 
         return attrs
@@ -179,9 +191,148 @@ class ExceptionCalendrierCreateSerializer(serializers.ModelSerializer):
 class CalendrierResponseSerializer(serializers.Serializer):
     """Réponse globale de consultation du calendrier d'entreprise sur une période."""
 
+    pays = serializers.CharField(required=False, default="CI")
     semaine_type = SemaineTypeSerializer()
     feries_nationaux = JourFerieResponseSerializer(many=True)
     exceptions = ExceptionCalendrierResponseSerializer(many=True)
+
+
+class PosteTravailSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=30)
+    libelle = serializers.CharField(max_length=100)
+    debut = serializers.CharField(max_length=5)
+    fin = serializers.CharField(max_length=5)
+    chevauche_minuit = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        debut = str(attrs.get("debut") or "").strip()
+        fin = str(attrs.get("fin") or "").strip()
+        if not FORMAT_HEURE_RE.match(debut) or not FORMAT_HEURE_RE.match(fin):
+            raise serializers.ValidationError("Les horaires doivent être au format HH:MM.")
+        if fin == debut:
+            raise serializers.ValidationError(
+                "L'heure de fin ne peut pas être identique à l'heure de début."
+            )
+        attrs["debut"] = debut
+        attrs["fin"] = fin
+        attrs["chevauche_minuit"] = bool(attrs.get("chevauche_minuit")) or (fin < debut)
+        return attrs
+
+
+class ExceptionLocaleSerializer(serializers.Serializer):
+    date = serializers.DateField()
+    ouvre = serializers.BooleanField()
+    motif = serializers.CharField(max_length=150)
+
+
+class CalendrierProjetSerializer(serializers.ModelSerializer):
+    postes_travail = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CalendrierProjet
+        fields = [
+            "herite_entreprise",
+            "lundi",
+            "mardi",
+            "mercredi",
+            "jeudi",
+            "vendredi",
+            "samedi",
+            "dimanche",
+            "regime_rotation",
+            "postes_travail",
+            "exceptions_locales",
+        ]
+
+    def get_postes_travail(self, obj: CalendrierProjet) -> list[dict]:
+        return obj.postes_normalises()
+
+
+class CalendrierProjetUpdateSerializer(serializers.Serializer):
+    herite_entreprise = serializers.BooleanField(required=False)
+    lundi = serializers.BooleanField(required=False)
+    mardi = serializers.BooleanField(required=False)
+    mercredi = serializers.BooleanField(required=False)
+    jeudi = serializers.BooleanField(required=False)
+    vendredi = serializers.BooleanField(required=False)
+    samedi = serializers.BooleanField(required=False)
+    dimanche = serializers.BooleanField(required=False)
+    regime_rotation = serializers.ChoiceField(
+        choices=RegimeRotation.choices, required=False
+    )
+    postes_travail = PosteTravailSerializer(many=True, required=False)
+    exceptions_locales = ExceptionLocaleSerializer(many=True, required=False)
+
+    def validate(self, attrs):
+        instance = getattr(self, "instance", None)
+        herite = attrs.get(
+            "herite_entreprise",
+            getattr(instance, "herite_entreprise", True) if instance else True,
+        )
+        if not herite:
+            jours = [
+                attrs.get(j, getattr(instance, j, j not in ("samedi", "dimanche")))
+                for j in JOURS_SEMAINE
+            ]
+            if not any(jours):
+                raise ErreurMetier(
+                    "Le calendrier du projet doit comporter au moins un jour travaillé."
+                )
+        if "exceptions_locales" in attrs:
+            attrs["exceptions_locales"] = [
+                {
+                    "date": e["date"].isoformat(),
+                    "ouvre": bool(e["ouvre"]),
+                    "motif": e["motif"].strip(),
+                }
+                for e in attrs["exceptions_locales"]
+            ]
+        return attrs
+
+
+class CycleRotationEquipeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CycleRotationEquipe
+        fields = [
+            "actif",
+            "poste_travail",
+            "heure_debut",
+            "heure_fin",
+            "chevauche_minuit",
+            "jours_on",
+            "jours_off",
+            "date_reference",
+        ]
+
+
+class CycleRotationEquipeUpdateSerializer(serializers.Serializer):
+    actif = serializers.BooleanField(required=False)
+    poste_travail = serializers.CharField(max_length=30, required=False)
+    heure_debut = serializers.CharField(max_length=5, required=False)
+    heure_fin = serializers.CharField(max_length=5, required=False)
+    chevauche_minuit = serializers.BooleanField(required=False)
+    jours_on = serializers.IntegerField(min_value=1, max_value=90, required=False)
+    jours_off = serializers.IntegerField(min_value=0, max_value=90, required=False)
+    date_reference = serializers.DateField(required=False, allow_null=True)
+
+    def validate(self, attrs):
+        instance = getattr(self, "instance", None)
+        debut = str(
+            attrs.get("heure_debut", getattr(instance, "heure_debut", "07:30"))
+        ).strip()
+        fin = str(attrs.get("heure_fin", getattr(instance, "heure_fin", "17:00"))).strip()
+        if not FORMAT_HEURE_RE.match(debut) or not FORMAT_HEURE_RE.match(fin):
+            raise serializers.ValidationError("Les horaires doivent être au format HH:MM.")
+        if fin == debut:
+            raise ErreurMetier(
+                "L'heure de fin ne peut pas être identique à l'heure de début."
+            )
+        attrs["heure_debut"] = debut
+        attrs["heure_fin"] = fin
+        attrs["chevauche_minuit"] = bool(
+            attrs.get("chevauche_minuit", getattr(instance, "chevauche_minuit", False))
+        ) or (fin < debut)
+        return attrs
 
 
 class CalendrierQuerySerializer(serializers.Serializer):

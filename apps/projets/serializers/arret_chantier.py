@@ -48,7 +48,7 @@ class ArretChantierSerializer(serializers.ModelSerializer):
 class ArretChantierCreateSerializer(serializers.Serializer):
     """Payload de déclaration d'un arrêt de chantier."""
 
-    date_debut = serializers.DateField(help_text="Date de début effectif de l'arrêt.")
+    date_debut = serializers.DateField(help_text="Date de début réelle de l'arrêt.")
     date_fin = serializers.DateField(
         required=False,
         allow_null=True,

@@ -809,8 +809,29 @@ class Command(BaseCommand):
                 membres=membres,
                 createur=self.utilisateurs[c.conducteur],
             )
+            from apps.projets.selectors.arbre import charger_arbre
+
+            arbre = charger_arbre(projet, actifs_seulement=True)
             for element in Element.objects.filter(projet=projet, libelle__in=cases):
-                affecter_equipe(equipe, element, createur=self.utilisateurs[c.conducteur])
+                noeud = arbre.par_id.get(element.pk)
+                if noeud is None:
+                    continue
+                if arbre.est_feuille(noeud):
+                    cibles = (
+                        [noeud] if getattr(noeud, "nature", "TRAVAUX") != "ETUDE" else []
+                    )
+                else:
+                    cibles = [
+                        e
+                        for e in arbre.descendants(noeud)
+                        if e.est_actif
+                        and arbre.est_feuille(e)
+                        and getattr(e, "nature", "TRAVAUX") != "ETUDE"
+                    ]
+                for cible in cibles:
+                    if not equipe.affectations_elements.filter(element=cible).exists():
+                        affecter_equipe(equipe, cible, createur=self.utilisateurs[c.conducteur])
+                    par_case[cible.pk] = equipe
                 par_case[element.pk] = equipe
         return par_case
 

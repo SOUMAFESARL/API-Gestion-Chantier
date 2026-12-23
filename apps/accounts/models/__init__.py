@@ -436,9 +436,15 @@ class Appareil(ModeleEntreprise):
         Utilisateur, on_delete=models.RESTRICT, related_name="appareils"
     )
     type_appareil = models.CharField(_("type"), max_length=20, choices=Type.choices)
+    session_id = models.CharField(_("identifiant de session"), max_length=64, blank=True, default="", db_index=True)
+    nom_appareil = models.CharField(_("nom de l'appareil"), max_length=150, blank=True, default="")
+    navigateur = models.CharField(_("navigateur"), max_length=80, blank=True, default="")
+    systeme_exploitation = models.CharField(_("système d'exploitation"), max_length=80, blank=True, default="")
+    adresse_ip = models.GenericIPAddressField(_("adresse IP"), null=True, blank=True)
     jeton_push = models.CharField(_("jeton push FCM"), max_length=255, blank=True)
     identifiant_materiel = models.CharField(_("identifiant matériel"), max_length=100, blank=True)
     derniere_activite = models.DateTimeField(_("dernière activité"), null=True, blank=True)
+    revoque_le = models.DateTimeField(_("révoqué le"), null=True, blank=True)
 
     class Meta:
         db_table = "appareil"

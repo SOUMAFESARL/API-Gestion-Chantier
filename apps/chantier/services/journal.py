@@ -153,6 +153,15 @@ def verifier_jour(jour: date, *, statut_actuel: str | None = None) -> None:
         )
 
 
+def _hors_journal(arbre, element) -> bool:
+    """Vrai si la case (ou un de ses ancêtres) est une étude ou exclue du journal."""
+    return any(
+        getattr(c, "nature", "TRAVAUX") == "ETUDE"
+        or not getattr(c, "suivre_au_journal", True)
+        for c in (element, *arbre.ancetres(element))
+    )
+
+
 class CasesDuJournal:
     """Ce que le journal saisit, lu dans l'arbre du découpage.
 
@@ -175,6 +184,9 @@ class CasesDuJournal:
         conserver = {str(i) for i in conserver_ids} if conserver_ids else set()
 
         for feuille in self.arbre.feuilles():
+            if _hors_journal(self.arbre, feuille):
+                # Séparation Travaux / Études (A2) et éléments exclus du journal (point 18).
+                continue
             pk_str = str(feuille.pk)
             conserve = pk_str in conserver
             if not conserve:
@@ -650,6 +662,25 @@ def normaliser_saisie(data, *, projet, jour, utilisateur, existante=None, chemin
         ligne["activite_id"] = act_id
         activite = activites.get(act_id)
         if activite is None or act_id in lignes_vues:
+            elem_brut = cases.arbre.par_id.get(UUID(act_id)) if act_id and len(act_id) == 36 else None
+            if elem_brut is not None and getattr(elem_brut, "nature", "TRAVAUX") == "ETUDE":
+                raise ValidationError(
+                    {
+                        "activites": (
+                            "Une tâche d'étude technique ne peut pas être saisie "
+                            "dans le journal de chantier des travaux."
+                        )
+                    }
+                )
+            if elem_brut is not None and _hors_journal(cases.arbre, elem_brut):
+                raise ValidationError(
+                    {
+                        "activites": (
+                            "Cette tâche est exclue du journal de chantier : "
+                            "actualisez son avancement directement depuis le découpage."
+                        )
+                    }
+                )
             raise ValidationError({"activites": "Feuille extérieure, clôturée ou dupliquée."})
         id_groupe = str(cases.groupe_de(activite).pk)
         if id_groupe not in vus_lots:
@@ -657,6 +688,11 @@ def normaliser_saisie(data, *, projet, jour, utilisateur, existante=None, chemin
             lots_normalises.append({"lot_id": id_groupe, "observation": ""})
         lignes_vues.add(act_id)
     saisie["lots_travailles"] = lots_normalises
+
+    # Verrou d'études sur marché public (A2) : bloque globalement ou par tâches ciblées.
+    from apps.etudes.services.verrou import verifier_verrou_travaux_pour_journal
+
+    verifier_verrou_travaux_pour_journal(projet, list(lignes_vues))
 
     ids_arbre = set(cases.arbre.par_id.keys())
     for section in ("blocages", "photos"):
@@ -938,7 +974,10 @@ def valider_soumission(
         from decimal import Decimal
 
         from apps.stock.models import ArticleCatalogue
-        from apps.stock.selectors.etat import solde_article_chantier
+        from apps.stock.selectors.etat import (
+            solde_article_chantier,
+            stock_en_attente_reception_article,
+        )
 
         articles_ids = [
             str(item["article_id"])
@@ -977,20 +1016,22 @@ def valider_soumission(
         for art_id, total_qte in cumul_materiaux.items():
             art = articles_map[art_id]
             solde = solde_article_chantier(projet.pk, art.pk)
-            if solde <= Decimal("0.000"):
+            en_attente = stock_en_attente_reception_article(projet.pk, art.pk)
+            disponible_soumission = solde + en_attente
+            if disponible_soumission <= Decimal("0.000"):
                 exiger(
                     False,
                     "materiaux",
                     f"« {art.designation} » n'est pas en stock sur ce chantier. "
                     "Enregistrez d'abord une réception ou entrée dans Stocks & Approvisionnements.",
                 )
-            elif total_qte > solde:
+            elif total_qte > disponible_soumission:
                 exiger(
                     False,
                     "materiaux",
                     f"Stock insuffisant pour « {art.designation} » "
-                    f"(disponible : {float(solde):g} {art.unite_mesure}, "
-                    f"demandé : {float(total_qte):g}).",
+                    f"(validé : {float(solde):g}, en attente de réception : {float(en_attente):g} "
+                    f"{art.unite_mesure}, demandé : {float(total_qte):g}).",
                 )
 
     for ligne in saisie["livraisons"]:
@@ -1511,6 +1552,17 @@ def _synchroniser_stocks_et_parc_sur_approbation(journal, utilisateur) -> None:
                 )
             solde = solde_article_chantier(projet.pk, art.pk)
             if total_qte > solde:
+                from apps.stock.selectors.etat import stock_en_attente_reception_article
+
+                en_attente = stock_en_attente_reception_article(projet.pk, art.pk)
+                if en_attente > Decimal("0.000"):
+                    raise ErreurMetier(
+                        f"Approbation bloquée : « {art.designation} » dispose de "
+                        f"{float(solde):g} {art.unite_mesure} validés en stock "
+                        f"({float(en_attente):g} en attente de validation de réception), "
+                        f"pour {float(total_qte):g} consommés. Validez d'abord la réception "
+                        "dans Stocks & Approvisionnements."
+                    )
                 raise ErreurMetier(
                     f"Stock insuffisant à l'approbation pour « {art.designation} » "
                     f"(disponible : {float(solde):g} {art.unite_mesure}, "

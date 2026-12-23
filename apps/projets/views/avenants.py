@@ -15,7 +15,12 @@ from apps.core.droits import peut_voir_montants
 from apps.core.permissions import GardePermissionProjet
 from apps.core.purger_montants import valider_ecriture_montant
 from apps.projets.models import Avenant, Projet
-from apps.projets.services.avenants import avenant_en_dict, enregistrer_avenant, retirer_avenant
+from apps.projets.services.avenants import (
+    avenant_en_dict,
+    enregistrer_avenant,
+    prochain_numero_avenant,
+    retirer_avenant,
+)
 from apps.projets.services.machine_etats import verifier_statut_projet_pour_ecriture
 from apps.projets.services.perimetres import exiger
 
@@ -23,6 +28,7 @@ __all__ = [
     "AvenantDetailView",
     "AvenantDocumentView",
     "AvenantOrdreServiceView",
+    "ProjetAvenantProchainNumeroView",
     "ProjetAvenantsView",
 ]
 
@@ -30,7 +36,7 @@ TAGS = ["avenants"]
 
 
 class AvenantCreationSerializer(serializers.Serializer):
-    numero = serializers.CharField(max_length=30)
+    numero = serializers.CharField(max_length=30, required=False, allow_blank=True, default="")
     date_signature = serializers.DateField()
     objet = serializers.CharField()
     annees_accordees = serializers.IntegerField(
@@ -134,6 +140,22 @@ class ProjetAvenantsView(APIView):
         return Response(_reponse(request, avenant), status=status.HTTP_201_CREATED)
 
 
+class ProjetAvenantProchainNumeroView(APIView):
+    """`GET /api/v1/projets/{id}/avenants/prochain-numero/` — prochain code `AV-NN` du projet."""
+
+    permission_classes = [IsAuthenticated, GardePermissionProjet.pour("projets.lire")]
+
+    @extend_schema(
+        tags=TAGS,
+        summary="Prochain numéro automatique d'avenant",
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def get(self, request, pk):
+        projet = get_object_or_404(Projet, pk=pk)
+        self.check_object_permissions(request, projet)
+        return Response({"prochain_numero": prochain_numero_avenant(projet)})
+
+
 class AvenantDetailView(APIView):
     """`GET`/`DELETE /api/v1/avenants/{id}/` — un avenant ; le retirer (enregistré par erreur)."""
 
@@ -152,6 +174,7 @@ class AvenantDetailView(APIView):
     def delete(self, request, pk):
         avenant = self._avenant(request, pk)
         exiger(request.user, "projets.avenants_gerer", avenant.projet, request=request)
+        verifier_statut_projet_pour_ecriture(avenant.projet)
         retirer_avenant(avenant, auteur=request.user)
         return Response(status=status.HTTP_204_NO_CONTENT)
 

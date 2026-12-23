@@ -46,6 +46,7 @@ __all__ = [
     "determiner_badge_brut",
     "est_jour_ouvre",
     "obtenir_jours_feries_ci",
+    "obtenir_jours_feries_pays",
     "resultat_projet",
 ]
 
@@ -54,23 +55,18 @@ __all__ = [
 # Calendrier & Jours Ouvrés
 # --------------------------------------------------------------------------
 
-def obtenir_jours_feries_ci(annee_min: int, annee_max: int) -> tuple[set[date], bool]:
-    """Récupère l'ensemble des jours fériés pour la Côte d'Ivoire (CI) au niveau de la plateforme.
-
-    Retourne (jours_feries_set, est_incomplet).
-    est_incomplet vaut True si au moins une année de l'intervalle est totalement absente.
-    """
-    annees_demandees = set(range(annee_min, annee_max + 1))
-    qs = JourFerie.objects.filter(
-        pays="CI",
-        date_ferie__year__gte=annee_min,
-        date_ferie__year__lte=annee_max,
+def obtenir_jours_feries_pays(pays: str, annee_min: int, annee_max: int) -> tuple[set[date], bool]:
+    """Récupère les jours fériés pour le pays donné (table plateforme + repli légal)."""
+    from apps.referentiels.services.jours_feries_pays import (
+        obtenir_jours_feries_pays as _obtenir_pays,
     )
-    annees_presentes = set(qs.values_list("date_ferie__year", flat=True).distinct())
-    feries = set(qs.values_list("date_ferie", flat=True))
 
-    est_incomplet = not annees_demandees.issubset(annees_presentes)
-    return feries, est_incomplet
+    return _obtenir_pays(pays, annee_min, annee_max)
+
+
+def obtenir_jours_feries_ci(annee_min: int, annee_max: int) -> tuple[set[date], bool]:
+    """Alias historique pour la Côte d'Ivoire (CI)."""
+    return obtenir_jours_feries_pays("CI", annee_min, annee_max)
 
 
 def est_jour_ouvre(d: date, jours_feries: Calendrier | set[date] | frozenset[date]) -> bool:
@@ -125,13 +121,14 @@ def compter_jours_ouvres(
 class ResultatCase:
     """Le calcul d'une case : son poids, son physique, et ce qui le rend partiel."""
 
-    __slots__ = ("exclus", "partiel", "physique", "poids")
+    __slots__ = ("exclus", "partiel", "physique", "poids", "poids_nul")
 
-    def __init__(self, poids, physique, partiel=False, exclus=0):
+    def __init__(self, poids, physique, partiel=False, exclus=0, poids_nul=False):
         self.poids = poids
         self.physique = physique
         self.partiel = partiel
         self.exclus = exclus
+        self.poids_nul = poids_nul
 
 
 def calculer_avancement_physique_feuille(feuille) -> float:
@@ -167,13 +164,16 @@ def _poids_feuille(feuille):
 def _combiner(enfants: list[ResultatCase], enveloppe) -> ResultatCase:
     """Le poids et le physique d'un parent à partir de ses enfants (§8)."""
     enveloppe = Decimal(enveloppe) if enveloppe and enveloppe > 0 else None
-    chiffres = [r for r in enfants if r.poids is not None and r.physique is not None]
-    exclus = len(enfants) - len(chiffres) + sum(r.exclus for r in enfants)
+    contributifs = [r for r in enfants if not r.poids_nul]
+    if not contributifs:
+        return ResultatCase(enveloppe, None, False, 0)
+    chiffres = [r for r in contributifs if r.poids is not None and r.physique is not None]
+    exclus = len(contributifs) - len(chiffres) + sum(r.exclus for r in contributifs)
     partiel_enfant = any(r.partiel for r in chiffres)
     somme_poids = sum((r.poids for r in chiffres), Decimal(0))
     somme_ponderee = sum((Decimal(str(r.physique)) * r.poids for r in chiffres), Decimal(0))
 
-    if chiffres and len(chiffres) == len(enfants):
+    if chiffres and len(chiffres) == len(contributifs):
         physique = float(round(somme_ponderee / somme_poids, 2)) if somme_poids else 0.0
         return ResultatCase(somme_poids, physique, partiel_enfant, exclus)
     if chiffres and enveloppe is not None:
@@ -182,10 +182,10 @@ def _combiner(enfants: list[ResultatCase], enveloppe) -> ResultatCase:
     if chiffres:
         physique = float(round(somme_ponderee / somme_poids, 2)) if somme_poids else 0.0
         return ResultatCase(somme_poids, physique, True, exclus)
-    mesures = [r for r in enfants if r.physique is not None]
+    mesures = [r for r in contributifs if r.physique is not None]
     if mesures:
-        exclus_mesures = len(enfants) - len(mesures) + sum(r.exclus for r in enfants)
-        partiel_mesures = len(mesures) < len(enfants) or any(r.partiel for r in mesures)
+        exclus_mesures = len(contributifs) - len(mesures) + sum(r.exclus for r in contributifs)
+        partiel_mesures = len(mesures) < len(contributifs) or any(r.partiel for r in mesures)
         somme_physique = sum((Decimal(str(r.physique)) for r in mesures), Decimal(0))
         physique = float(round(somme_physique / Decimal(len(mesures)), 2))
         return ResultatCase(enveloppe, physique, partiel_mesures, exclus_mesures)
@@ -201,13 +201,19 @@ def calculer_arbre(arbre) -> dict:
 
     def visiter(element) -> ResultatCase:
         enfants = arbre.enfants_actifs(element)
+        est_poids_nul = bool(getattr(element, "poids_nul", False))
         if not enfants:
-            poids = _poids_feuille(element)
+            poids = None if est_poids_nul else _poids_feuille(element)
             physique = calculer_avancement_physique_feuille(element)
-            # Sans montant, la feuille a un physique mais ne pèse rien au-dessus d'elle.
-            resultat = ResultatCase(poids, physique)
+            # Sans montant ou à poids nul, la feuille a un physique mais ne pèse rien au-dessus d'elle.
+            resultat = ResultatCase(poids, physique, poids_nul=est_poids_nul)
         else:
-            resultat = _combiner([visiter(e) for e in enfants], element.enveloppe)
+            res = _combiner([visiter(e) for e in enfants], element.enveloppe)
+            resultat = (
+                ResultatCase(None, res.physique, res.partiel, res.exclus, poids_nul=True)
+                if est_poids_nul
+                else res
+            )
         resultats[element.pk] = resultat
         return resultat
 
@@ -273,23 +279,32 @@ def calculer_avancement_temporel_element(
     element,
     date_reference: date,
     jours_feries: Calendrier | set[date] | frozenset[date],
+    *,
+    preferer_prevues: bool = False,
 ) -> float | None:
     """F3 formule 4 sur les dates propres d'une case : jours ouvrés écoulés / jours ouvrés totaux.
 
-    Baseline complète d'abord, à défaut dates prévues ; None si aucune paire n'est complète.
+    Par défaut : baseline complète d'abord, à défaut dates prévues.
+    Avec `preferer_prevues=True` : dates prévues complètes d'abord, à défaut baseline.
     Bornes incluses ; 0 % avant le début, 100 % à partir de la fin.
     """
     debut_base = getattr(element, "date_debut_baseline", None)
     fin_base = getattr(element, "date_fin_baseline", None)
-    if debut_base and fin_base:
-        debut, fin = debut_base, fin_base
-    else:
-        debut_prev = getattr(element, "date_debut_prevue", None)
-        fin_prev = getattr(element, "date_fin_prevue", None)
-        if debut_prev and fin_prev:
-            debut, fin = debut_prev, fin_prev
-        else:
-            return None
+    debut_prev = getattr(element, "date_debut_prevue", None)
+    fin_prev = getattr(element, "date_fin_prevue", None)
+
+    paires = (
+        ((debut_prev, fin_prev), (debut_base, fin_base))
+        if preferer_prevues
+        else ((debut_base, fin_base), (debut_prev, fin_prev))
+    )
+    debut, fin = None, None
+    for d, f in paires:
+        if d and f and f >= d:
+            debut, fin = d, f
+            break
+    if not debut or not fin:
+        return None
 
     if date_reference < debut:
         return 0.0
@@ -305,7 +320,14 @@ def calculer_avancement_temporel_element(
     return float(round(max(0.0, min(100.0, ratio)), 2))
 
 
-def calculer_temporels_arbre(arbre, resultats, date_reference, calendrier) -> dict:
+def calculer_temporels_arbre(
+    arbre,
+    resultats,
+    date_reference,
+    calendrier,
+    *,
+    preferer_prevues: bool = False,
+) -> dict:
     """Le temporel de chaque case active : sur ses dates pour une feuille ; pour un parent,
     la moyenne de ses enfants avec les mêmes poids que le physique — ou moyenne simple si non
     chiffrés, et adaptation propre si les dates des enfants sont partielles ou absentes (§9)."""
@@ -313,11 +335,20 @@ def calculer_temporels_arbre(arbre, resultats, date_reference, calendrier) -> di
 
     def visiter(element):
         enfants = arbre.enfants_actifs(element)
-        propre = calculer_avancement_temporel_element(element, date_reference, calendrier)
+        propre = calculer_avancement_temporel_element(
+            element,
+            date_reference,
+            calendrier,
+            preferer_prevues=preferer_prevues,
+        )
         if not enfants:
             temporels[element.pk] = propre
             return propre
         valeurs = [(visiter(e), resultats.get(e.pk)) for e in enfants]
+        valeurs = [(t, r) for t, r in valeurs if not (r and r.poids_nul)]
+        if not valeurs:
+            temporels[element.pk] = propre
+            return propre
         complets = all(t is not None and r and r.poids for t, r in valeurs)
         if complets:
             total = sum(r.poids for _, r in valeurs)
@@ -383,11 +414,16 @@ def calculer_avancement_temporel_projet(
     propre = calculer_avancement_temporel_element(projet, date_reference, jours_feries)
 
     avec_temporel = []
-    for racine in racines:
+    for racine in arbre.racines():
+        if not racine.est_actif:
+            continue
+        res = resultats.get(racine.pk)
+        if res and res.poids_nul:
+            continue
         t = temporels.get(racine.pk)
         if t is None:
             avertissements.append(f"CASE_SANS_DATES:{racine.libelle}")
-        avec_temporel.append((racine, t, resultats.get(racine.pk)))
+        avec_temporel.append((racine, t, res))
 
     datees = [(r, t, res) for r, t, res in avec_temporel if t is not None]
     if not datees:

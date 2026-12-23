@@ -308,7 +308,19 @@ def importer_tableau(projet, fichier) -> dict:
     return {"niveaux": lu["niveaux"], "lignes": lu["lignes"], "verification": verdict}
 
 
-def _lignes_export(projet, montants_visibles: bool) -> tuple[list[str], list[list]]:
+def _neutraliser_formule(valeur):
+    """Protège contre l'injection de formules CSV/Excel sans altérer les nombres typés."""
+    if isinstance(valeur, str) and valeur and valeur[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{valeur}"
+    return valeur
+
+
+def _lignes_export(
+    projet,
+    montants_visibles: bool,
+    *,
+    elements_visibles_ids: set | None = None,
+) -> tuple[list[str], list[list]]:
     arbre = charger_arbre(projet, actifs_seulement=True)
     niveaux = list(NiveauProjet.objects.filter(projet=projet).order_by("ordre"))
     colonnes = [
@@ -327,10 +339,12 @@ def _lignes_export(projet, montants_visibles: bool) -> tuple[list[str], list[lis
         return tuple(int(n) for n in (numeros.get(feuille.pk) or "0").split(".") if n.isdigit())
 
     for feuille in sorted(arbre.feuilles(), key=rang):
-        cellules = arbre.chemin_libelles(feuille)
+        if elements_visibles_ids is not None and feuille.pk not in elements_visibles_ids:
+            continue
+        cellules = [_neutraliser_formule(lib) for lib in arbre.chemin_libelles(feuille)]
         cellules += [""] * (len(niveaux) - len(cellules))
         donnees = {
-            "unite": libelles_unites.get(feuille.unite, feuille.unite or ""),
+            "unite": _neutraliser_formule(libelles_unites.get(feuille.unite, feuille.unite or "")),
             "quantite": float(feuille.quantite_prevue)
             if feuille.quantite_prevue is not None
             else "",
@@ -367,9 +381,19 @@ def _styliser_feuille_decoupage(feuille, nb_niveaux: int) -> None:
         feuille.column_dimensions[lettre].width = max(16, min(42, longueur_max + 4))
 
 
-def exporter_arbre(projet, format_fichier: str, *, montants_visibles: bool) -> tuple[bytes, str]:
+def exporter_arbre(
+    projet,
+    format_fichier: str,
+    *,
+    montants_visibles: bool,
+    elements_visibles_ids: set | None = None,
+) -> tuple[bytes, str]:
     """L'arbre au format du tableau : (contenu, type MIME). Le fichier se réimporte tel quel."""
-    entetes, lignes = _lignes_export(projet, montants_visibles)
+    entetes, lignes = _lignes_export(
+        projet,
+        montants_visibles,
+        elements_visibles_ids=elements_visibles_ids,
+    )
     if format_fichier == "csv":
         tampon = io.StringIO()
         ecrivain = csv.writer(tampon, delimiter=";")

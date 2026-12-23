@@ -7,7 +7,32 @@ from typing import Any
 
 from rest_framework import serializers
 
-__all__ = ["valider_informations_complementaires"]
+__all__ = [
+    "fusionner_informations_protegeant_montants",
+    "valider_informations_complementaires",
+]
+
+CHAMPS_FINANCIERS_TEXTE: frozenset[str] = frozenset(
+    {
+        "cout",
+        "devise",
+        "taux_change",
+        "regime",
+        "budget_contractuel",
+        "etat_imputation",
+        "etat_effectif",
+        "etat_decaissement",
+        "purge_total",
+        "purge_engage",
+        "purge_paye",
+    }
+)
+
+COLONNES_FINANCIERES_TABLEAUX: dict[str, frozenset[str]] = {
+    "bailleurs": frozenset({"effectif", "decaisse"}),
+    "etudes": frozenset({"montant"}),
+    "lots": frozenset({"montant"}),
+}
 
 CHAMPS_TEXTE: frozenset[str] = frozenset(
     {
@@ -161,3 +186,56 @@ def valider_informations_complementaires(valeur: Any) -> dict[str, Any]:
             propre[cle_tbl] = lignes_propres
 
     return propre
+
+
+def fusionner_informations_protegeant_montants(
+    existant: dict[str, Any],
+    nouveau: dict[str, Any],
+    *,
+    montants_visibles: bool,
+) -> dict[str, Any]:
+    """Fusionne `informations_complementaires` sans écraser les montants si `!voir_montants`."""
+    base = existant if isinstance(existant, dict) else {}
+    if montants_visibles:
+        return {**base, **nouveau}
+
+    fusion = dict(base)
+    for cle, val in nouveau.items():
+        if cle in CHAMPS_FINANCIERS_TEXTE:
+            # Un profil sans `voir_montants` ne peut ni créer ni écraser un champ financier.
+            continue
+        if cle in COLONNES_FINANCIERES_TABLEAUX and isinstance(val, list):
+            cols_prot = COLONNES_FINANCIERES_TABLEAUX[cle]
+            anciennes = base.get(cle) if isinstance(base.get(cle), list) else []
+            par_cle = {}
+            for idx, anc in enumerate(anciennes):
+                if isinstance(anc, dict):
+                    cle_ligne = (
+                        anc.get("element_id")
+                        or anc.get("code")
+                        or anc.get("nom")
+                        or anc.get("org")
+                        or f"#{idx}"
+                    )
+                    par_cle[str(cle_ligne)] = anc
+            lignes_fusionnees = []
+            for idx, lig in enumerate(val):
+                if not isinstance(lig, dict):
+                    continue
+                cle_ligne = (
+                    lig.get("element_id")
+                    or lig.get("code")
+                    or lig.get("nom")
+                    or lig.get("org")
+                    or f"#{idx}"
+                )
+                anc = par_cle.get(str(cle_ligne), {})
+                copie = {k: v for k, v in lig.items() if k not in cols_prot}
+                for col in cols_prot:
+                    if col in anc:
+                        copie[col] = anc[col]
+                lignes_fusionnees.append(copie)
+            fusion[cle] = lignes_fusionnees
+            continue
+        fusion[cle] = val
+    return fusion

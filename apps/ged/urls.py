@@ -3,9 +3,11 @@
 from django.urls import path
 
 from apps.ged.views import (
+    DocumentClassementView,
     DocumentDetailView,
     DocumentHistoriqueView,
     DocumentListCreateView,
+    DocumentMiniatureView,
     DocumentPartagesView,
     DocumentTelechargerView,
     DocumentVersionsView,
@@ -34,6 +36,21 @@ urlpatterns = [
         "ged/documents/<uuid:pk>/telecharger/",
         DocumentTelechargerView.as_view(),
         name="document-telecharger",
+    ),
+    path(
+        "ged/documents/<uuid:pk>/miniature/",
+        DocumentMiniatureView.as_view(),
+        name="document-miniature",
+    ),
+    path(
+        "ged/documents/<uuid:pk>/classement/",
+        DocumentClassementView.as_view(),
+        name="document-classement",
+    ),
+    path(
+        "projets/<uuid:projet_id>/ged/documents/<uuid:pk>/classement/",
+        DocumentClassementView.as_view(),
+        name="projet-document-classement",
     ),
     path(
         "ged/documents/<uuid:pk>/versions/<uuid:version_id>/telecharger/",

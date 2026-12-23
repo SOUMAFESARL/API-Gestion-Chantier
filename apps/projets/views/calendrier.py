@@ -23,10 +23,19 @@ from apps.core.droits import APermission
 from apps.core.enums import ActionAudit
 from apps.core.exceptions import ErreurConflit
 from apps.core.ip_restriction import extraire_ip_client
-from apps.projets.models.calendrier import ExceptionCalendrier, SemaineType
+from apps.projets.models.calendrier import (
+    CalendrierProjet,
+    CycleRotationEquipe,
+    ExceptionCalendrier,
+    SemaineType,
+)
 from apps.projets.serializers.calendrier import (
+    CalendrierProjetSerializer,
+    CalendrierProjetUpdateSerializer,
     CalendrierQuerySerializer,
     CalendrierResponseSerializer,
+    CycleRotationEquipeSerializer,
+    CycleRotationEquipeUpdateSerializer,
     ExceptionCalendrierCreateSerializer,
     ExceptionCalendrierResponseSerializer,
     SemaineTypeSerializer,
@@ -36,8 +45,10 @@ from apps.referentiels.models import JourFerie
 
 __all__ = [
     "CalendrierEntrepriseView",
+    "EquipeRotationView",
     "ExceptionCalendrierDetailView",
     "ExceptionCalendrierListCreateView",
+    "ProjetCalendrierView",
     "SemaineTypeView",
 ]
 
@@ -88,11 +99,17 @@ class CalendrierEntrepriseView(APIView):
         debut = query_serializer.validated_data["debut"]
         fin = query_serializer.validated_data["fin"]
 
+        from apps.entreprises.selectors import entreprise_courante
+        from apps.projets.services.calendrier_ouvre import calendrier_entreprise
+
+        entreprise = entreprise_courante()
+        pays = (getattr(entreprise, "pays", None) or "CI").strip().upper() or "CI"
+
         semaine = SemaineType.courante()
         semaine_data = SemaineTypeSerializer(semaine).data
 
         feries_qs = JourFerie.objects.filter(
-            pays="CI",
+            pays=pays,
             date_ferie__gte=debut,
             date_ferie__lte=fin,
         ).order_by("date_ferie")
@@ -100,6 +117,21 @@ class CalendrierEntrepriseView(APIView):
             {"date": jf.date_ferie.isoformat(), "libelle": jf.libelle}
             for jf in feries_qs
         ]
+        if not feries_nationaux:
+            cal = calendrier_entreprise(debut, fin)
+            from apps.referentiels.services.jours_feries_pays import calculer_jours_feries_pays
+
+            if cal.feries:
+                libelles = {
+                    d: lib
+                    for an in range(debut.year, fin.year + 1)
+                    for d, lib in calculer_jours_feries_pays(pays, an)
+                }
+                feries_nationaux = [
+                    {"date": d.isoformat(), "libelle": libelles.get(d, "Jour férié")}
+                    for d in sorted(cal.feries)
+                    if debut <= d <= fin
+                ]
 
         exceptions_qs = ExceptionCalendrier.objects.filter(
             supprime_le__isnull=True,
@@ -110,6 +142,7 @@ class CalendrierEntrepriseView(APIView):
 
         return Response(
             {
+                "pays": pays,
                 "semaine_type": semaine_data,
                 "feries_nationaux": feries_nationaux,
                 "exceptions": exceptions_data,
@@ -304,3 +337,150 @@ class ExceptionCalendrierDetailView(APIView):
         )
 
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ProjetCalendrierView(APIView):
+    """`GET`/`PUT`/`PATCH /api/v1/projets/{pk}/calendrier/` — calendrier et postes du projet."""
+
+    parser_classes = [JSONParser]
+
+    def get_permissions(self):
+        from apps.core.permissions import GardePermissionProjet
+
+        if self.request.method in ("PUT", "PATCH"):
+            return [IsAuthenticated(), GardePermissionProjet.pour("projets.planifier")()]
+        return [IsAuthenticated(), GardePermissionProjet.pour("projets.lire")()]
+
+    def _projet(self, request, pk):
+        from apps.projets.models import Projet
+
+        projet = get_object_or_404(Projet, pk=pk)
+        self.check_object_permissions(request, projet)
+        return projet
+
+    @extend_schema(
+        summary="Consulter le calendrier d'un projet",
+        tags=["calendrier"],
+        responses={200: CalendrierProjetSerializer},
+    )
+    def get(self, request, pk):
+        projet = self._projet(request, pk)
+        cal_proj = (
+            CalendrierProjet.objects.filter(projet=projet, supprime_le__isnull=True).first()
+            or CalendrierProjet(projet=projet)
+        )
+        donnees = CalendrierProjetSerializer(cal_proj).data
+        if request.query_params.get("apercu") == "1":
+            from apps.projets.services.calendrier_ouvre import calendrier_projet
+
+            query_serializer = CalendrierQuerySerializer(data=request.query_params)
+            query_serializer.is_valid(raise_exception=True)
+            debut = query_serializer.validated_data["debut"]
+            fin = query_serializer.validated_data["fin"]
+            cal = calendrier_projet(projet, debut, fin)
+            from datetime import timedelta
+
+            jours_ouvres = sum(
+                1
+                for i in range((fin - debut).days + 1)
+                if cal.est_ouvre(debut + timedelta(days=i))
+            )
+            donnees["apercu"] = {
+                "debut": debut.isoformat(),
+                "fin": fin.isoformat(),
+                "jours_ouvres": jours_ouvres,
+            }
+        return Response(donnees, status=status.HTTP_200_OK)
+
+    def _sauvegarder(self, request, pk, *, partial: bool):
+        projet = self._projet(request, pk)
+        cal_proj, _ = CalendrierProjet.objects.get_or_create(projet=projet)
+        serializer = CalendrierProjetUpdateSerializer(
+            instance=cal_proj, data=request.data, partial=partial
+        )
+        serializer.is_valid(raise_exception=True)
+        for champ, valeur in serializer.validated_data.items():
+            setattr(cal_proj, champ, valeur)
+        cal_proj.save(update_fields=[*serializer.validated_data.keys(), "modifie_le"])
+        return Response(CalendrierProjetSerializer(cal_proj).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Mettre à jour le calendrier d'un projet",
+        request=CalendrierProjetUpdateSerializer,
+        tags=["calendrier"],
+        responses={200: CalendrierProjetSerializer},
+    )
+    def put(self, request, pk):
+        return self._sauvegarder(request, pk, partial=False)
+
+    @extend_schema(
+        summary="Modifier partiellement le calendrier d'un projet",
+        request=CalendrierProjetUpdateSerializer,
+        tags=["calendrier"],
+        responses={200: CalendrierProjetSerializer},
+    )
+    def patch(self, request, pk):
+        return self._sauvegarder(request, pk, partial=True)
+
+
+class EquipeRotationView(APIView):
+    """`GET`/`PUT`/`PATCH /api/v1/projets/{pk}/equipes/{equipe_id}/rotation/`."""
+
+    parser_classes = [JSONParser]
+
+    def get_permissions(self):
+        from apps.core.permissions import GardePermissionProjet
+
+        if self.request.method in ("PUT", "PATCH"):
+            return [IsAuthenticated(), GardePermissionProjet.pour("projets.gerer_equipes")()]
+        return [IsAuthenticated(), GardePermissionProjet.pour("projets.lire")()]
+
+    def _equipe(self, request, pk, equipe_id):
+        from apps.projets.models import EquipeChantier, Projet
+
+        projet = get_object_or_404(Projet, pk=pk)
+        self.check_object_permissions(request, projet)
+        return get_object_or_404(EquipeChantier, pk=equipe_id, projet=projet)
+
+    @extend_schema(
+        summary="Consulter le cycle de rotation d'une équipe",
+        tags=["équipes"],
+        responses={200: CycleRotationEquipeSerializer},
+    )
+    def get(self, request, pk, equipe_id):
+        equipe = self._equipe(request, pk, equipe_id)
+        rotation = (
+            CycleRotationEquipe.objects.filter(equipe=equipe, supprime_le__isnull=True).first()
+            or CycleRotationEquipe(equipe=equipe)
+        )
+        return Response(CycleRotationEquipeSerializer(rotation).data, status=status.HTTP_200_OK)
+
+    def _sauvegarder(self, request, pk, equipe_id, *, partial: bool):
+        equipe = self._equipe(request, pk, equipe_id)
+        rotation, _ = CycleRotationEquipe.objects.get_or_create(equipe=equipe)
+        serializer = CycleRotationEquipeUpdateSerializer(
+            instance=rotation, data=request.data, partial=partial
+        )
+        serializer.is_valid(raise_exception=True)
+        for champ, valeur in serializer.validated_data.items():
+            setattr(rotation, champ, valeur)
+        rotation.save(update_fields=[*serializer.validated_data.keys(), "modifie_le"])
+        return Response(CycleRotationEquipeSerializer(rotation).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Définir le cycle de rotation d'une équipe",
+        request=CycleRotationEquipeUpdateSerializer,
+        tags=["équipes"],
+        responses={200: CycleRotationEquipeSerializer},
+    )
+    def put(self, request, pk, equipe_id):
+        return self._sauvegarder(request, pk, equipe_id, partial=False)
+
+    @extend_schema(
+        summary="Modifier partiellement le cycle de rotation d'une équipe",
+        request=CycleRotationEquipeUpdateSerializer,
+        tags=["équipes"],
+        responses={200: CycleRotationEquipeSerializer},
+    )
+    def patch(self, request, pk, equipe_id):
+        return self._sauvegarder(request, pk, equipe_id, partial=True)

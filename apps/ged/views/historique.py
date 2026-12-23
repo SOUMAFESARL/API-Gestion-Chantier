@@ -14,10 +14,12 @@ from apps.core.contexte import exiger_entreprise
 from apps.ged.models import Document
 from apps.ged.permissions import peut_voir_historique_document
 from apps.ged.selectors.historique import (
-    lister_historique_document,
-    lister_historique_global_ged,
+    formater_entrees_historique,
+    queryset_historique_document,
+    queryset_historique_global_ged,
 )
 from apps.ged.serializers.historique import EvenementAuditGedSerializer
+from apps.ged.views.documents import PaginationGed
 from apps.projets.models import Projet
 
 __all__ = [
@@ -28,6 +30,21 @@ __all__ = [
 TAGS = ["ged"]
 
 
+def _repondre_historique_pagine(request, qs):
+    paginateur = PaginationGed()
+    page = paginateur.paginate_queryset(qs, request)
+    if page is not None:
+        entrees = formater_entrees_historique(list(page))
+        return paginateur.get_paginated_response(
+            EvenementAuditGedSerializer(entrees, many=True).data
+        )
+    entrees = formater_entrees_historique(list(qs))
+    return Response(
+        EvenementAuditGedSerializer(entrees, many=True).data,
+        status=status.HTTP_200_OK,
+    )
+
+
 class DocumentHistoriqueView(APIView):
     """`GET /api/v1/ged/documents/{id}/historique/` — réservé à AD / DG / DO / CP."""
 
@@ -36,6 +53,10 @@ class DocumentHistoriqueView(APIView):
     @extend_schema(
         tags=TAGS,
         summary="Consulter le journal d'audit d'un document GED (AD / DG / DO / CP)",
+        parameters=[
+            OpenApiParameter("page", OpenApiTypes.INT, description="Numéro de page"),
+            OpenApiParameter("taille_page", OpenApiTypes.INT, description="Taille de page"),
+        ],
         responses={200: EvenementAuditGedSerializer(many=True)},
     )
     def get(self, request, pk):
@@ -48,14 +69,11 @@ class DocumentHistoriqueView(APIView):
         if not autorise:
             raise PermissionDenied(motif)
 
-        entrees = lister_historique_document(
+        qs = queryset_historique_document(
             document_id=document.pk,
             entreprise_id=document.entreprise_id,
         )
-        return Response(
-            EvenementAuditGedSerializer(entrees, many=True).data,
-            status=status.HTTP_200_OK,
-        )
+        return _repondre_historique_pagine(request, qs)
 
 
 class HistoriqueGlobalGedView(APIView):
@@ -71,6 +89,8 @@ class HistoriqueGlobalGedView(APIView):
             OpenApiParameter(
                 "action", OpenApiTypes.STR, description="Ex. SUPPRESSION, CONSULTATION"
             ),
+            OpenApiParameter("page", OpenApiTypes.INT, description="Numéro de page"),
+            OpenApiParameter("taille_page", OpenApiTypes.INT, description="Taille de page"),
         ],
         responses={200: EvenementAuditGedSerializer(many=True)},
     )
@@ -90,14 +110,11 @@ class HistoriqueGlobalGedView(APIView):
         if not autorise:
             raise PermissionDenied(motif)
 
-        entrees = lister_historique_global_ged(
+        qs = queryset_historique_global_ged(
             user=request.user,
             entreprise_id=exiger_entreprise(),
             projet_id=str(projet.pk) if projet else None,
             action=action,
             request=request,
         )
-        return Response(
-            EvenementAuditGedSerializer(entrees, many=True).data,
-            status=status.HTTP_200_OK,
-        )
+        return _repondre_historique_pagine(request, qs)

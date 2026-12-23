@@ -314,6 +314,22 @@ class Element(ModeleEntreprise):
         default=NatureElement.TRAVAUX,
         db_index=True,
     )
+    poids_nul = models.BooleanField(
+        _("poids nul dans l'avancement"),
+        default=False,
+        help_text=_(
+            "Exclut cette case du calcul pondéré d'avancement du parent et du projet "
+            "(ex. ordre de service)."
+        ),
+    )
+    suivre_au_journal = models.BooleanField(
+        _("suivre dans le journal de chantier"),
+        default=True,
+        help_text=_(
+            "Si décoché, cette case (et ses descendants) n'apparaît pas dans le journal "
+            "de chantier ; son avancement se met à jour depuis le découpage."
+        ),
+    )
 
     # --- Mesure (feuilles) ---------------------------------------------------------------------
     mode_mesure = models.CharField(

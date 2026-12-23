@@ -12,8 +12,11 @@ from apps.ged.permissions import categories_visibles_utilisateur
 from apps.ged.services.audit import ACTION_LIBELLES_GED, TYPE_ENTITE_DOCUMENT_GED
 
 __all__ = [
+    "formater_entrees_historique",
     "lister_historique_document",
     "lister_historique_global_ged",
+    "queryset_historique_document",
+    "queryset_historique_global_ged",
 ]
 
 
@@ -32,7 +35,7 @@ def _utilisateurs_par_id(ids: set[Any]) -> dict[str, dict[str, str]]:
     return resultat
 
 
-def _formater_entrees(entrees: list[JournalAudit]) -> list[dict[str, Any]]:
+def formater_entrees_historique(entrees: list[JournalAudit]) -> list[dict[str, Any]]:
     acteurs = _utilisateurs_par_id({e.utilisateur_id for e in entrees if e.utilisateur_id})
     lignes: list[dict[str, Any]] = []
     for entree in entrees:
@@ -55,30 +58,37 @@ def _formater_entrees(entrees: list[JournalAudit]) -> list[dict[str, Any]]:
     return lignes
 
 
+def queryset_historique_document(*, document_id: Any, entreprise_id: Any):
+    """QuerySet paginable du journal chronologique décroissant d'un document GED."""
+    return JournalAudit.objects.filter(
+        entreprise_id=entreprise_id,
+        type_entite=TYPE_ENTITE_DOCUMENT_GED,
+        entite_id=document_id,
+    ).order_by("-horodatage")
+
+
 def lister_historique_document(
     *, document_id: Any, entreprise_id: Any, limite: int = 200
 ) -> list[dict[str, Any]]:
     """Retourne le journal chronologique décroissant des événements d'un document GED."""
     entrees = list(
-        JournalAudit.objects.filter(
+        queryset_historique_document(
+            document_id=document_id,
             entreprise_id=entreprise_id,
-            type_entite=TYPE_ENTITE_DOCUMENT_GED,
-            entite_id=document_id,
-        ).order_by("-horodatage")[:limite]
+        )[:limite]
     )
-    return _formater_entrees(entrees)
+    return formater_entrees_historique(entrees)
 
 
-def lister_historique_global_ged(
+def queryset_historique_global_ged(
     *,
     user: Any,
     entreprise_id: Any,
     projet_id: str | None = None,
     action: str | None = None,
     request: Any = None,
-    limite: int = 200,
-) -> list[dict[str, Any]]:
-    """Retourne le journal global GED (y compris documents supprimés), borné aux droits du rôle."""
+):
+    """QuerySet paginable du journal global GED, borné aux droits et affectations du rôle."""
     qs = JournalAudit.objects.filter(
         entreprise_id=entreprise_id,
         type_entite=TYPE_ENTITE_DOCUMENT_GED,
@@ -98,14 +108,35 @@ def lister_historique_global_ged(
             str(pid) for pid in obtenir_projets_ids_actifs_utilisateur(user, request=request)
         ]
         if not projets_ids:
-            return []
+            return qs.none()
         qs = qs.filter(valeur_apres__projet_id__in=projets_ids)
 
     if not (getattr(user, "is_superuser", False) or est_dg(user)):
         categories = categories_visibles_utilisateur(user, request=request)
         if not categories:
-            return []
+            return qs.none()
         qs = qs.filter(valeur_apres__categorie__in=categories)
 
-    entrees = list(qs.order_by("-horodatage")[:limite])
-    return _formater_entrees(entrees)
+    return qs.order_by("-horodatage")
+
+
+def lister_historique_global_ged(
+    *,
+    user: Any,
+    entreprise_id: Any,
+    projet_id: str | None = None,
+    action: str | None = None,
+    request: Any = None,
+    limite: int = 200,
+) -> list[dict[str, Any]]:
+    """Retourne le journal global GED (y compris documents supprimés), borné aux droits du rôle."""
+    entrees = list(
+        queryset_historique_global_ged(
+            user=user,
+            entreprise_id=entreprise_id,
+            projet_id=projet_id,
+            action=action,
+            request=request,
+        )[:limite]
+    )
+    return formater_entrees_historique(entrees)

@@ -52,6 +52,15 @@ class AuthentificationEntreprise(JWTAuthentication):
             return None
         utilisateur, jeton = resultat
         verifier_et_activer(utilisateur, jeton)
+        sid = jeton.get("sid") if hasattr(jeton, "get") else None
+        if sid:
+            from apps.accounts.services.liste_noire import session_revoquee
+
+            if session_revoquee(str(sid)):
+                raise AuthenticationFailed(
+                    _("Session révoquée. Veuillez vous reconnecter."),
+                    code="session_revoquee",
+                )
         return utilisateur, jeton
 
 

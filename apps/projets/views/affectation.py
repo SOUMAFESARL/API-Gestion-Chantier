@@ -482,11 +482,17 @@ class ProjetRemplacerView(APIView):
 
 class ChangerChefChantierSerializer(serializers.Serializer):
     utilisateur_id = serializers.UUIDField()
+    affectation_remplacee_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="Affectation du chef de chantier remplacé (requis si plusieurs CC sont actifs).",
+    )
     perimetres_ids = serializers.ListField(
         child=serializers.UUIDField(),
         required=False,
         default=list,
-        help_text="Vide : tout le projet (le cas courant d'un chef de chantier unique).",
+        help_text="Cases du découpage couvertes par ce chef de chantier (vide : tout le projet si seul CC).",
     )
     date_changement = serializers.DateField(required=False, allow_null=True)
 
@@ -523,6 +529,7 @@ class ProjetChefChantierView(APIView):
             resultat = changer_chef_chantier(
                 projet=projet,
                 utilisateur=_nouveau_titulaire(serializer.validated_data["utilisateur_id"]),
+                affectation_remplacee_id=serializer.validated_data.get("affectation_remplacee_id"),
                 perimetres_ids=serializer.validated_data.get("perimetres_ids") or [],
                 date_changement=serializer.validated_data.get("date_changement"),
                 modifie_par=request.user,

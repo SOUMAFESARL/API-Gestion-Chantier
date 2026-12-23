@@ -30,6 +30,7 @@ from apps.projets.services.sante_calculs import (
     calculer_arbre,
     calculer_avancement_temporel_element,
     calculer_temporels_arbre,
+    compter_jours_ouvres,
     resultat_projet,
 )
 
@@ -37,16 +38,62 @@ __all__ = ["cases_pour_courbe", "courbe", "enregistrer_releve"]
 
 FENETRE_RYTHME = 28
 PAS_PREVU = 7
+PLAFOND_JOURS_PROJECTION = 36500
+
+
+def _arrondi_fini(valeur: float | None, decimales: int = 1) -> float | None:
+    if valeur is None:
+        return None
+    f = float(valeur)
+    if not math.isfinite(f):
+        return None
+    return round(f, decimales)
 
 
 def _dates_objet(objet) -> tuple[date | None, date | None]:
-    """Dates de référence d'un projet ou d'un élément (baseline prioritaire au début)."""
-    debut = objet.date_debut_baseline or objet.date_debut_prevue
-    fin = max([d for d in (objet.date_fin_prevue, objet.date_fin_baseline) if d], default=None)
+    """Dates prévisionnelles courantes d'un projet ou d'un élément (repli sur la baseline)."""
+    debut = objet.date_debut_prevue or objet.date_debut_baseline
+    fin = objet.date_fin_prevue or objet.date_fin_baseline
+    if debut and fin and fin < debut:
+        # Si les dates prévisionnelles sont inversées par une saisie ancienne, vérifier la baseline.
+        d_base = objet.date_debut_baseline
+        f_base = objet.date_fin_baseline
+        if d_base and f_base and f_base >= d_base:
+            return d_base, f_base
+        return debut, debut
     return debut, fin
 
 
-def _temporel_projet(projet, arbre, resultats, temporels, jour, calendrier) -> float | None:
+def _calculer_jours_ouvres_paire(
+    debut: date | None, fin: date | None, jour: date, calendrier
+) -> tuple[int | None, int | None, float | None]:
+    """Retourne `(ecoules, totaux, taux_pct)` bornés à [0, 100], bornes incluses."""
+    if not debut or not fin or fin < debut:
+        return None, None, None
+    total = compter_jours_ouvres(debut, fin, calendrier)
+    if total <= 0:
+        taux = 100.0 if jour >= debut else 0.0
+        return 0, 0, taux
+    if jour < debut:
+        return 0, total, 0.0
+    if jour >= fin:
+        return total, total, 100.0
+    ecoules = compter_jours_ouvres(debut, jour, calendrier)
+    ecoules = max(0, min(total, ecoules))
+    taux = max(0.0, min(100.0, (ecoules / total) * 100.0))
+    return ecoules, total, round(taux, 1)
+
+
+def _temporel_projet(
+    projet,
+    arbre,
+    resultats,
+    temporels,
+    jour,
+    calendrier,
+    *,
+    preferer_prevues: bool = False,
+) -> float | None:
     """Temporel du projet issu du découpage, adapté aux trois cas :
     - toutes les racines actives datées : moyenne pondérée (ou simple si non chiffrées) ;
     - dates partielles : combine les racines datées et le repli projet (s'il existe) pour les
@@ -54,7 +101,9 @@ def _temporel_projet(projet, arbre, resultats, temporels, jour, calendrier) -> f
     - aucune date dans le découpage : repli sur les dates du projet.
     """
     racines = [r for r in arbre.racines() if r.est_actif]
-    propre_projet = calculer_avancement_temporel_element(projet, jour, calendrier)
+    propre_projet = calculer_avancement_temporel_element(
+        projet, jour, calendrier, preferer_prevues=preferer_prevues
+    )
     if not racines:
         return propre_projet
 
@@ -218,7 +267,7 @@ def _fin_prevue_courbe(
 
 
 def courbe(projet, element: Element | None = None, aujourdhui: date | None = None) -> dict:
-    """Le prévu, le réel et la fin estimée, pour le projet ou pour une case."""
+    """Le prévu, le réel, le taux de délai et la fin estimée (100 % lecture pure sans écriture)."""
     aujourdhui = aujourdhui or timezone.localdate()
     arbre = charger_arbre(projet, actifs_seulement=True)
     resultats = calculer_arbre(arbre)
@@ -234,56 +283,104 @@ def courbe(projet, element: Element | None = None, aujourdhui: date | None = Non
         resultat = resultats.get(element.pk)
         return resultat.physique if resultat else None
 
+    # Calendrier couvrant toutes les bornes utiles (prévisionnelles, contractuelles et jour J).
+    debut_cont = getattr(cible, "date_debut_contractuelle", None) or getattr(
+        cible, "date_debut_baseline", None
+    )
+    fin_cont = getattr(cible, "date_fin_contractuelle", None) or getattr(
+        cible, "date_fin_baseline", None
+    )
+    dates_cal = [
+        d for d in (debut, fin, fin_prevue, debut_cont, fin_cont, aujourdhui) if d is not None
+    ]
+    calendrier = calendrier_entreprise(min(dates_cal), max(dates_cal))
+
     # Le prévu, une valeur par semaine du début à la fin, plus la fin elle-même.
     prevu = []
     if debut and fin and fin >= debut:
-        calendrier = calendrier_entreprise(min(debut, aujourdhui), max(fin, aujourdhui))
         jours = [debut + timedelta(days=n) for n in range(0, (fin - debut).days + 1, PAS_PREVU)]
         if jours[-1] != fin:
             jours.append(fin)
         for jour in jours:
-            temporels = calculer_temporels_arbre(arbre, resultats, jour, calendrier)
+            temporels = calculer_temporels_arbre(
+                arbre, resultats, jour, calendrier, preferer_prevues=True
+            )
             valeur = (
-                _temporel_projet(projet, arbre, resultats, temporels, jour, calendrier)
+                _temporel_projet(
+                    projet,
+                    arbre,
+                    resultats,
+                    temporels,
+                    jour,
+                    calendrier,
+                    preferer_prevues=True,
+                )
                 if element is None
                 else temporels.get(element.pk)
             )
-            prevu.append({"date": jour, "valeur": None if valeur is None else round(valeur, 1)})
-
-    # Le réel : relevés passés (direct ou consolidation nocturne), puis valeur du jour.
-    releves = PointAvancement.objects.filter(projet=projet, element=element).order_by("jour")
-    if not releves.filter(jour__lt=aujourdhui).exists():
-        from apps.chantier.models import RapportJournalier
-        from apps.core.enums import StatutRapport
-
-        dates_rapports = list(
-            RapportJournalier.objects.filter(
-                projet=projet,
-                statut=StatutRapport.APPROUVE,
-                supprime_le__isnull=True,
-                date_rapport__lt=aujourdhui,
+            val_finie = _arrondi_fini(valeur, 1)
+            prevu.append(
+                {
+                    "date": jour,
+                    "valeur": max(0.0, min(100.0, val_finie)) if val_finie is not None else None,
+                }
             )
-            .values_list("date_rapport", flat=True)
-            .distinct()
-            .order_by("date_rapport")
-        )
-        for d in dates_rapports:
-            enregistrer_releve(projet, jour=d)
-        if not releves.filter(jour=aujourdhui).exists():
-            enregistrer_releve(projet, jour=aujourdhui)
-        releves = PointAvancement.objects.filter(projet=projet, element=element).order_by("jour")
 
+    # Le réel : uniquement en lecture depuis `PointAvancement` existants (< aujourdhui).
+    releves = PointAvancement.objects.filter(
+        projet=projet, element=element, jour__lt=aujourdhui
+    ).order_by("jour")
     reel = [
-        {"date": p.jour, "valeur": float(p.physique)}
+        {"date": p.jour, "valeur": max(0.0, min(100.0, _arrondi_fini(float(p.physique), 1) or 0.0))}
         for p in releves
-        if p.physique is not None and p.jour < aujourdhui
+        if p.physique is not None and math.isfinite(float(p.physique))
     ]
     actuel = physique_actuel()
-    if actuel is not None:
+    actuel_fini = _arrondi_fini(actuel, 1)
+    if actuel_fini is not None:
+        actuel_fini = max(0.0, min(100.0, actuel_fini))
         # Point d'ancrage à 0 % au début du projet/case pour tracer la droite dès le 1er relevé.
         if debut and debut < aujourdhui and (not reel or reel[0]["date"] > debut):
             reel.insert(0, {"date": debut, "valeur": 0.0})
-        reel.append({"date": aujourdhui, "valeur": round(actuel, 1)})
+        reel.append({"date": aujourdhui, "valeur": actuel_fini})
+
+    # Taux d'écoulement des délais (prévisionnel plafonné à 100 % et contractuel).
+    jours_ouvres_ecoules, jours_ouvres_totaux, taux_ratio_prevu = _calculer_jours_ouvres_paire(
+        debut, fin_prevue, aujourdhui, calendrier
+    )
+    temporels_jour = calculer_temporels_arbre(
+        arbre, resultats, aujourdhui, calendrier, preferer_prevues=True
+    )
+    taux_temporel_jour = (
+        _temporel_projet(
+            projet,
+            arbre,
+            resultats,
+            temporels_jour,
+            aujourdhui,
+            calendrier,
+            preferer_prevues=True,
+        )
+        if element is None
+        else temporels_jour.get(element.pk)
+    )
+    taux_delai_prev = _arrondi_fini(taux_temporel_jour, 1)
+    if taux_delai_prev is None:
+        taux_delai_prev = taux_ratio_prevu
+    if taux_delai_prev is not None:
+        taux_delai_prev = max(0.0, min(100.0, taux_delai_prev))
+
+    _, _, taux_delai_contractuel = _calculer_jours_ouvres_paire(
+        debut_cont, fin_cont, aujourdhui, calendrier
+    )
+
+    ecart_physique_delai = (
+        _arrondi_fini(actuel_fini - taux_delai_prev, 1)
+        if actuel_fini is not None and taux_delai_prev is not None
+        else None
+    )
+    jours_restants = (fin_prevue - aujourdhui).days if fin_prevue else None
+    jours_depassement = max(0, (aujourdhui - fin_prevue).days) if fin_prevue else 0
 
     # La fin estimée : rythme des 4 dernières semaines (ou depuis le dernier point), jusqu'à 100 %.
     fin_estimee, rythme = None, None
@@ -291,14 +388,20 @@ def courbe(projet, element: Element | None = None, aujourdhui: date | None = Non
     anciens = [p for p in reel if p["date"] >= depart]
     if len(anciens) < 2 and len(reel) >= 2:
         anciens = [reel[-2], reel[-1]]
-    if actuel is not None and len(anciens) >= 2:
+    if actuel_fini is not None and len(anciens) >= 2:
         premier = anciens[0]
         ecart_jours = (aujourdhui - premier["date"]).days
         if ecart_jours >= 7:
-            par_jour = (actuel - premier["valeur"]) / ecart_jours
-            rythme = round(par_jour * 7, 2)
-            if par_jour > 0 and actuel < 100:
-                fin_estimee = aujourdhui + timedelta(days=math.ceil((100 - actuel) / par_jour))
+            par_jour = (actuel_fini - premier["valeur"]) / ecart_jours
+            rythme = _arrondi_fini(par_jour * 7, 2)
+            if par_jour > 1e-6 and actuel_fini < 100:
+                try:
+                    jours_projection = math.ceil((100.0 - actuel_fini) / par_jour)
+                    if 0 < jours_projection <= PLAFOND_JOURS_PROJECTION:
+                        fin_estimee = aujourdhui + timedelta(days=jours_projection)
+                except (OverflowError, ValueError):
+                    fin_estimee = None
+
     return {
         "element_id": str(element.pk) if element else None,
         "debut": debut,
@@ -310,4 +413,13 @@ def courbe(projet, element: Element | None = None, aujourdhui: date | None = Non
         "rythme_par_semaine": rythme,
         # Affichée seulement, jamais appliquée aux dates.
         "fin_estimee": fin_estimee,
+        # Indicateurs serveur de taux d'écoulement des délais (plafonnés à 100 %).
+        "avancement_physique_pct": actuel_fini,
+        "taux_delai_previsionnel_pct": taux_delai_prev,
+        "taux_delai_contractuel_pct": taux_delai_contractuel,
+        "ecart_physique_delai_pts": ecart_physique_delai,
+        "jours_ouvres_ecoules": jours_ouvres_ecoules,
+        "jours_ouvres_totaux": jours_ouvres_totaux,
+        "jours_restants": jours_restants,
+        "jours_depassement": jours_depassement,
     }

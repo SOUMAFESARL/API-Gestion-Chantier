@@ -144,8 +144,11 @@ class PartagePublicTelechargerView(APIView):
         },
     )
     def get(self, request, jeton):
-        inline = request.query_params.get("inline") in {"1", "true", "oui"}
+        from apps.ged.services.miniatures import est_apercu_inline_autorise
+
+        inline_demande = request.query_params.get("inline") in {"1", "true", "oui"}
         with ouvrir_partage_public(jeton) as (partage, document, version_active):
+            inline = inline_demande and est_apercu_inline_autorise(version_active)
             try:
                 flux = version_active.fichier.open("rb")
             except FileNotFoundError as exc:

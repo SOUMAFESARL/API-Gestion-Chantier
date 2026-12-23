@@ -42,12 +42,15 @@ from apps.projets.views.avenants import (
     AvenantDetailView,
     AvenantDocumentView,
     AvenantOrdreServiceView,
+    ProjetAvenantProchainNumeroView,
     ProjetAvenantsView,
 )
 from apps.projets.views.calendrier import (
     CalendrierEntrepriseView,
+    EquipeRotationView,
     ExceptionCalendrierDetailView,
     ExceptionCalendrierListCreateView,
+    ProjetCalendrierView,
     SemaineTypeView,
 )
 from apps.projets.views.decoupage import (
@@ -97,6 +100,7 @@ from apps.projets.views.equipe import (
     MainOeuvreUtilisateursView,
     ProjetEquipeAffectationDetailView,
     ProjetEquipeAffectationView,
+    ProjetEquipeCopierView,
     ProjetEquipeDetailView,
     ProjetEquipeListCreateView,
     ProjetEquipeMembreDetailView,
@@ -248,6 +252,11 @@ urlpatterns = [
     # Découpage d'un projet : tableau de démarrage, arbre, niveaux, cases
     path("projets/<uuid:pk>/decoupage/", ProjetDecoupageView.as_view(), name="projet-decoupage"),
     path("projets/<uuid:pk>/avenants/", ProjetAvenantsView.as_view(), name="projet-avenants"),
+    path(
+        "projets/<uuid:pk>/avenants/prochain-numero/",
+        ProjetAvenantProchainNumeroView.as_view(),
+        name="projet-avenants-prochain-numero",
+    ),
     path("avenants/<uuid:pk>/", AvenantDetailView.as_view(), name="avenant-detail"),
     path("avenants/<uuid:pk>/document/", AvenantDocumentView.as_view(), name="avenant-document"),
     path(
@@ -338,6 +347,11 @@ urlpatterns = [
     # Équipes
     path("projets/<uuid:pk>/equipes/", ProjetEquipeListCreateView.as_view(), name="projet-equipes"),
     path(
+        "projets/<uuid:pk>/equipes/copier/",
+        ProjetEquipeCopierView.as_view(),
+        name="projet-equipes-copier",
+    ),
+    path(
         "projets/<uuid:pk>/equipes/statistiques/",
         ProjetEquipeStatistiquesView.as_view(),
         name="projet-equipes-statistiques",
@@ -366,6 +380,16 @@ urlpatterns = [
         "projets/<uuid:pk>/equipes/<uuid:equipe_id>/membres/<uuid:membre_id>/",
         ProjetEquipeMembreDetailView.as_view(),
         name="projet-equipe-membre-detail",
+    ),
+    path(
+        "projets/<uuid:pk>/equipes/<uuid:equipe_id>/rotation/",
+        EquipeRotationView.as_view(),
+        name="projet-equipe-rotation",
+    ),
+    path(
+        "projets/<uuid:pk>/calendrier/",
+        ProjetCalendrierView.as_view(),
+        name="projet-calendrier",
     ),
     path(
         "projets/<uuid:pk>/statistiques/",

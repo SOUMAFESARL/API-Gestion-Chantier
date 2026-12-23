@@ -42,14 +42,16 @@ class ReprogrammationRequestSerializer(serializers.Serializer):
     )
     motif_id = serializers.UUIDField(
         required=False,
-        help_text="Identifiant UUID du motif sélectionné dans la liste dynamique "
-        "(obligatoire, sauf pour un aperçu).",
+        allow_null=True,
+        default=None,
+        help_text="Identifiant UUID optionnel du motif sélectionné dans la liste dynamique.",
     )
     justification = serializers.CharField(
         required=False,
+        allow_blank=True,
+        default="",
         trim_whitespace=True,
-        help_text="Explication détaillée du report (au moins 30 caractères, RG-11 ; "
-        "facultative pour un aperçu).",
+        help_text="Explication optionnelle de la révision de date (aucun minimum requis).",
     )
     prolonger = serializers.BooleanField(
         required=False,
@@ -75,19 +77,7 @@ class ReprogrammationRequestSerializer(serializers.Serializer):
     )
 
     def validate(self, attrs):
-        if attrs.get("apercu"):
-            return attrs
-        erreurs = {}
-        if not attrs.get("motif_id"):
-            erreurs["motif_id"] = "Le motif de report est obligatoire."
-        justification = (attrs.get("justification") or "").strip()
-        if len(justification) < 30:
-            erreurs["justification"] = (
-                "La justification doit comporter au moins 30 caractères (RG-11)."
-            )
-        if erreurs:
-            raise serializers.ValidationError(erreurs)
-        attrs["justification"] = justification
+        attrs["justification"] = (attrs.get("justification") or "").strip()
         return attrs
 
 

@@ -31,7 +31,6 @@ from apps.chantier.services.fonctions import (
 from apps.chantier.services.journal import (
     aujourdhui,
     cases_du_journal,
-    est_jour_ouvre_entreprise,
     jours_saisissables_projet,
     migrer_saisie_ancienne,
     premier_jour_rapport,
@@ -502,7 +501,41 @@ def preparation(
         ],
     }
 
-    from apps.projets.models.calendrier import SemaineType
+    from apps.projets.models.calendrier import (
+        CalendrierProjet,
+        CycleRotationEquipe,
+        SemaineType,
+    )
+    from apps.projets.services.calendrier_ouvre import calendrier_projet
+
+    cal_proj = CalendrierProjet.objects.filter(projet=projet, supprime_le__isnull=True).first()
+    if cal_proj is not None:
+        horaires_defaut = cal_proj.horaires_du_jour(jour)
+        postes_travail = cal_proj.postes_normalises()
+        regime_rotation = cal_proj.regime_rotation
+    else:
+        horaires_defaut = SemaineType.courante().horaires_du_jour(jour)
+        postes_travail = []
+        regime_rotation = "STANDARD"
+
+    equipes_preparees = list(contexte.get("equipes", []))
+    equipes_ids = [eq.get("equipe_id") for eq in equipes_preparees if eq.get("equipe_id")]
+    rotations_map = {
+        str(r.equipe_id): r
+        for r in CycleRotationEquipe.objects.filter(
+            equipe_id__in=equipes_ids, supprime_le__isnull=True
+        )
+    } if equipes_ids else {}
+    for eq in equipes_preparees:
+        rot = rotations_map.get(str(eq.get("equipe_id")))
+        if rot and rot.actif:
+            eq["en_jour_off"] = not rot.est_en_poste(jour)
+            eq["poste_travail"] = rot.poste_travail
+            eq["heure_debut"] = rot.heure_debut
+            eq["heure_fin"] = rot.heure_fin
+            eq["chevauche_minuit"] = bool(rot.chevauche_minuit)
+        else:
+            eq["en_jour_off"] = False
 
     conflits_equipes = (
         detecter_conflits_equipes(
@@ -526,11 +559,15 @@ def preparation(
         )
     )
 
+    est_ouvre = calendrier_projet(projet, jour, jour).est_ouvre(jour)
+
     return {
         "aujourdhui": aujourdhui().isoformat(),
         "poste": poste,
-        "est_jour_ouvre": est_jour_ouvre_entreprise(jour),
-        "horaires_defaut": SemaineType.courante().horaires_du_jour(jour),
+        "est_jour_ouvre": est_ouvre,
+        "horaires_defaut": horaires_defaut,
+        "regime_rotation": regime_rotation,
+        "postes_travail": postes_travail,
         "jours_saisissables": [
             d.isoformat()
             for d in jours_saisissables_projet(projet, conserver=[jour] if journal else ())
@@ -554,12 +591,19 @@ def preparation(
                 "equipements_parc",
             )
         },
-        "equipes": contexte.get("equipes", []),
+        "equipes": equipes_preparees,
         "reprises": reprises,
         "conflits_equipes": conflits_equipes,
         "peut_arbitrer_conflits": peut_arbitrer,
+        "verrou_etudes": _evaluer_verrou_etudes_sur(projet),
         "rapport": existant(journal) if journal else None,
     }
+
+
+def _evaluer_verrou_etudes_sur(projet):
+    from apps.etudes.services.verrou import evaluer_verrou_etudes_projet
+
+    return evaluer_verrou_etudes_projet(projet)
 
 
 def reference(journal):
@@ -1087,6 +1131,9 @@ def document(
         "passation_sortante": saisie.get("passation_sortante") or "",
         "motif_conflit_equipes": saisie.get("motif_conflit_equipes") or "",
         "arbitrage_conflit": journal.arbitrage_conflit or {},
+        "demarre_sous_derogation": bool(
+            _evaluer_verrou_etudes_sur(r.projet).get("demarre_sous_derogation")
+        ),
         "saisie": saisie,
         "enregistre_le": journal.modifie_le.isoformat(),
     }

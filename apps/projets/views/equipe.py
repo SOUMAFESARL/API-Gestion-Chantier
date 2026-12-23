@@ -31,6 +31,7 @@ from apps.projets.models import (
 from apps.projets.serializers.equipe import (
     AffectationEquipeCreationSerializer,
     AffectationEquipeSerializer,
+    EquipeCopierSerializer,
     EquipeCreationSerializer,
     EquipeModificationSerializer,
     EquipeSerializer,
@@ -57,6 +58,7 @@ __all__ = [
     "MainOeuvreUtilisateursView",
     "ProjetEquipeAffectationDetailView",
     "ProjetEquipeAffectationView",
+    "ProjetEquipeCopierView",
     "ProjetEquipeDetailView",
     "ProjetEquipeListCreateView",
     "ProjetEquipeMembreDetailView",
@@ -331,6 +333,62 @@ class ProjetEquipeMembreDetailView(BaseEquipeView):
             utilisateur=request.user,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ProjetEquipeCopierView(BaseEquipeView):
+    """`POST /api/v1/projets/{id}/equipes/copier/` — copier une équipe depuis un autre chantier."""
+
+    @extend_schema(
+        tags=TAGS,
+        summary="Copier une équipe depuis un autre projet",
+        description=(
+            "Crée une nouvelle équipe sur le projet cible à partir d'une équipe source "
+            "accessible (avec ses membres actifs optionnels, sans affectations de tâches)."
+        ),
+        request=EquipeCopierSerializer,
+        responses={201: EquipeSerializer, **ERREURS_EQUIPES},
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+        projet_cible = self.projet(request, pk, verrou=True)
+        donnees = EquipeCopierSerializer(data=request.data)
+        donnees.is_valid(raise_exception=True)
+        v = donnees.validated_data
+        equipe_source = get_object_or_404(
+            EquipeChantier.objects.select_related("projet", "entreprise_partenaire"),
+            pk=v["equipe_source_id"],
+        )
+        if v.get("projet_source_id") and equipe_source.projet_id != v["projet_source_id"]:
+            raise ValidationError(
+                {"equipe_source_id": "Cette équipe n'appartient pas au projet source indiqué."}
+            )
+        # Vérifie le droit de lecture sur le projet source (isolation des affectations)
+        from rest_framework.exceptions import PermissionDenied
+
+        from apps.core.droits import est_dg
+        from apps.core.permissions import (
+            obtenir_portee_role,
+            obtenir_projets_ids_actifs_utilisateur,
+        )
+
+        utilisateur = request.user
+        if not (
+            utilisateur.is_superuser
+            or est_dg(utilisateur)
+            or obtenir_portee_role(utilisateur) == "ENTREPRISE"
+        ):
+            projets_ids = obtenir_projets_ids_actifs_utilisateur(utilisateur, request=request)
+            if equipe_source.projet_id not in projets_ids:
+                raise PermissionDenied("Vous n'avez pas accès au projet source de cette équipe.")
+
+        equipe, avertissements = service.copier_equipe(
+            projet_cible,
+            equipe_source,
+            nouveau_nom=v["nouveau_nom"],
+            copier_membres=v["copier_membres"],
+            createur=utilisateur,
+        )
+        return _reponse_equipe(equipe, avertissements, statut=status.HTTP_201_CREATED)
 
 
 class ProjetEquipeAffectationView(BaseEquipeView):

@@ -12,38 +12,52 @@ __all__ = [
     "valider_ecriture_montant",
 ]
 
-MOTIF_MONTANT = re.compile(r"(montant|budget|cout|prix)", re.IGNORECASE)
+MOTIF_MONTANT = re.compile(
+    r"(montant|budget|cout|prix|honoraires|poids|enveloppe|somme_enfants|"
+    r"taches_chiffrees|bailleurs|purge_|decaissement|imputation|etat_effectif)",
+    re.IGNORECASE,
+)
 MOTIF_MONTANT_STOCK = re.compile(
-    r"(montant|budget|cout|prix|tarif|valeur|valorisation)", re.IGNORECASE
+    r"(montant|budget|cout|prix|honoraires|poids|enveloppe|somme_enfants|"
+    r"taches_chiffrees|bailleurs|purge_|decaissement|imputation|etat_effectif|"
+    r"tarif|valeur|valorisation)",
+    re.IGNORECASE,
 )
 
 
 CLES_EXEMPTEES_PURGE = frozenset({"peut_voir_montants"})
 
 
-def purger_montants_recursif(obj):
+def _est_cle_conservee(cle: str, cle_parent: str | None) -> bool:
+    if cle in CLES_EXEMPTEES_PURGE:
+        return True
+    # `sante_details.budget` est un score de santé sur 100, jamais un montant FCFA.
+    return cle_parent == "sante_details" and cle == "budget"
+
+
+def purger_montants_recursif(obj, *, _cle_parent: str | None = None):
     """Retire récursivement toute clé évoquant une valeur financière ou budgétaire."""
     if isinstance(obj, dict):
         return {
-            k: purger_montants_recursif(v)
+            k: purger_montants_recursif(v, _cle_parent=k)
             for k, v in obj.items()
-            if k in CLES_EXEMPTEES_PURGE or not MOTIF_MONTANT.search(k)
+            if _est_cle_conservee(k, _cle_parent) or not MOTIF_MONTANT.search(k)
         }
     elif isinstance(obj, list):
-        return [purger_montants_recursif(x) for x in obj]
+        return [purger_montants_recursif(x, _cle_parent=_cle_parent) for x in obj]
     return obj
 
 
-def purger_montants_stock(obj):
+def purger_montants_stock(obj, *, _cle_parent: str | None = None):
     """Retire récursivement toute clé financière des charges stock/parc/tiers."""
     if isinstance(obj, dict):
         return {
-            k: purger_montants_stock(v)
+            k: purger_montants_stock(v, _cle_parent=k)
             for k, v in obj.items()
-            if k in CLES_EXEMPTEES_PURGE or not MOTIF_MONTANT_STOCK.search(k)
+            if _est_cle_conservee(k, _cle_parent) or not MOTIF_MONTANT_STOCK.search(k)
         }
     if isinstance(obj, list):
-        return [purger_montants_stock(x) for x in obj]
+        return [purger_montants_stock(x, _cle_parent=_cle_parent) for x in obj]
     return obj
 
 

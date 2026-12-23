@@ -29,7 +29,7 @@ class ArretChantier(ModeleEntreprise):
         _("date de fin"),
         null=True,
         blank=True,
-        help_text=_("Date de reprise effective ; nulle tant que l'arrêt est en cours."),
+        help_text=_("Date de reprise réelle ; nulle tant que l'arrêt est en cours."),
     )
     motif = models.TextField(
         _("motif de l'arrêt"),

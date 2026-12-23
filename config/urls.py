@@ -18,6 +18,7 @@ from django.core.management import call_command
 from django.db import DatabaseError, connection
 from django.http import JsonResponse
 from django.urls import include, path
+from apps.core.views_exports import ExportListeServeurView
 from django.views.decorators.csrf import csrf_exempt
 from django.views.generic import RedirectView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
@@ -323,6 +324,11 @@ urlpatterns = [
     path("api/health/", sante, name="sante"),
     path("api/v1/schema/", SpectacularAPIView.as_view(urlconf="config.urls"), name="schema"),
     path("api/v1/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="docs"),
+    path(
+        "api/v1/exports/<str:ressource>/",
+        ExportListeServeurView.as_view(),
+        name="exports-liste-serveur",
+    ),
     path("api/v1/", include("apps.accounts.urls")),
     path("api/v1/", include("apps.referentiels.urls")),
     path("api/v1/", include("apps.onboarding.urls")),
@@ -334,6 +340,7 @@ urlpatterns = [
     path("api/v1/chantier/", include("apps.chantier.urls_journal")),
     path("api/v1/", include("apps.billing.urls")),
     path("api/v1/", include("apps.ged.urls")),
+    path("api/v1/", include("apps.etudes.urls")),
     path("api/v1/", include("apps.stock.urls")),
     path("api/v1/", include("apps.pilotage.urls")),
     path("api/v1/", include("apps.platform_admin.urls")),

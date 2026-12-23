@@ -886,15 +886,27 @@ class ProjetCreationSerializer(serializers.Serializer):
             ),
         }
         if "informations_complementaires" in validated_data:
+            from apps.core.droits import peut_voir_montants
+            from apps.projets.services.informations_complementaires import (
+                fusionner_informations_protegeant_montants,
+            )
+
+            request = self.context.get("request") if getattr(self, "context", None) else None
             existant = (
                 instance.informations_complementaires
                 if isinstance(instance.informations_complementaires, dict)
                 else {}
             )
-            validated_data["informations_complementaires"] = {
-                **existant,
-                **validated_data["informations_complementaires"],
-            }
+            validated_data["informations_complementaires"] = (
+                fusionner_informations_protegeant_montants(
+                    existant,
+                    validated_data["informations_complementaires"],
+                    montants_visibles=peut_voir_montants(
+                        getattr(request, "user", None) if request else None,
+                        request,
+                    ),
+                )
+            )
         for attr, val in validated_data.items():
             setattr(instance, attr, val)
         instance.save()

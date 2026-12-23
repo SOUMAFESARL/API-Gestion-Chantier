@@ -49,6 +49,15 @@ class ModeleRole(ModeleBase):
         default=False,
         help_text=_("Valeur de départ du réglage « unique par projet » des entreprises."),
     )
+    permissions_defaut = models.JSONField(
+        _("permissions par défaut"),
+        default=list,
+        blank=True,
+        help_text=_(
+            "Liste des codes de permissions appliqués par défaut aux nouvelles entreprises "
+            "et lors de l'alignement des rôles système."
+        ),
+    )
 
     class Meta:
         db_table = "catalogue_modele_role"

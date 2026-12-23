@@ -89,6 +89,11 @@ def modifier_role_systeme(
                 setattr(modele, champ, str(donnees[champ]).strip())
         if "unique_par_projet" in donnees:
             modele.unique_par_projet = bool(donnees["unique_par_projet"])
+        if "permissions_defaut" in donnees:
+            codes_propres = sorted(
+                {str(c).strip().lower() for c in (donnees["permissions_defaut"] or []) if str(c).strip()}
+            )
+            modele.permissions_defaut = codes_propres
         modele.save()
 
     apres = {"libelle": modele.libelle, "description": modele.description}

@@ -594,11 +594,17 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
 
 
 def _codes_par_defaut(
-    r_code: str, m_key: str, modules_modele: set[str], codes_catalogue
+    r_code: str,
+    m_key: str,
+    modules_modele: set[str],
+    codes_catalogue,
+    permissions_modele: set[str] | None = None,
 ) -> set[str]:
     """Les permissions qu'un rôle système reçoit à sa création, sur un module."""
     if r_code == "DG":
         return {c for c in codes_catalogue if c.startswith(f"{m_key}.")}
+    if permissions_modele:
+        return {c for c in permissions_modele if c in codes_catalogue}
     if r_code in PERMISSIONS_DEFAUT_ROLES:
         return set(PERMISSIONS_DEFAUT_ROLES[r_code].get(m_key, ()))
     if m_key in modules_modele and f"{m_key}.lire" in codes_catalogue:
@@ -661,6 +667,13 @@ def appliquer_modeles_roles() -> list[Role]:
         ]
 
     roles_traites = []
+    modeles_perms = {
+        m.code.upper(): {
+            str(c).strip().lower() for c in (m.permissions_defaut or []) if str(c).strip()
+        }
+        for m in ModeleRole.objects.filter(supprime_le__isnull=True)
+        if m.permissions_defaut
+    }
     with transaction.atomic():
         for r_code, libelle, description, portee, modules_modele, unique in gabarits:
             role = Role.objects.filter(code=r_code, supprime_le__isnull=True).first()
@@ -684,7 +697,13 @@ def appliquer_modeles_roles() -> list[Role]:
                 )
                 if not cree:
                     continue
-                codes = _codes_par_defaut(r_code, m_key, modules_modele, all_cat_perms_map)
+                codes = _codes_par_defaut(
+                    r_code,
+                    m_key,
+                    modules_modele,
+                    all_cat_perms_map,
+                    permissions_modele=modeles_perms.get(r_code.upper()),
+                )
                 rmp.permissions_catalogue.set(
                     [all_cat_perms_map[c] for c in codes if c in all_cat_perms_map]
                 )
@@ -1110,7 +1129,12 @@ def aligner_roles_systeme_entreprise() -> dict:
     Ne touche pas au rôle `DG` (qui détient toujours toutes les permissions).
     Retourne le nombre de rôles alignés et le détail des codes traités.
     """
-    from apps.catalogue.models import CatalogueModule, CataloguePermission, ModeleRoleModule
+    from apps.catalogue.models import (
+        CatalogueModule,
+        CataloguePermission,
+        ModeleRole,
+        ModeleRoleModule,
+    )
 
     modules_actifs = list(
         CatalogueModule.objects.filter(est_actif=True, supprime_le__isnull=True)
@@ -1120,10 +1144,20 @@ def aligner_roles_systeme_entreprise() -> dict:
         .exclude(code__in=["DG", "DIRECTEUR_GENERAL"])
         .order_by("code")
     )
+    modeles_par_code = {
+        m.code.upper(): m
+        for m in ModeleRole.objects.filter(supprime_le__isnull=True)
+    }
 
     codes_alignes: list[str] = []
     with transaction.atomic():
         for role in roles_systeme:
+            modele_role = modeles_par_code.get((role.code or "").upper())
+            perms_modele = (
+                {str(c).strip().lower() for c in (modele_role.permissions_defaut or []) if str(c).strip()}
+                if modele_role and modele_role.permissions_defaut
+                else None
+            )
             mrm_codes = {
                 m.lower()
                 for m in ModeleRoleModule.objects.filter(
@@ -1143,6 +1177,7 @@ def aligner_roles_systeme_entreprise() -> dict:
                     module.code.lower(),
                     mrm_codes,
                     perms_cat_map,
+                    permissions_modele=perms_modele,
                 )
                 rmp, _ = RoleModulePermission.objects.get_or_create(
                     role=role,

@@ -15,7 +15,16 @@ class RoleSystemeSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ModeleRole
-        fields = ["id", "code", "libelle", "description", "portee", "unique_par_projet", "modules"]
+        fields = [
+            "id",
+            "code",
+            "libelle",
+            "description",
+            "portee",
+            "unique_par_projet",
+            "modules",
+            "permissions_defaut",
+        ]
 
     def get_modules(self, obj: ModeleRole) -> list[str]:
         return sorted(
@@ -39,3 +48,8 @@ class RoleSystemeModificationSerializer(serializers.Serializer):
     libelle = serializers.CharField(max_length=100, required=False)
     description = serializers.CharField(required=False, allow_blank=True)
     unique_par_projet = serializers.BooleanField(required=False)
+    permissions_defaut = serializers.ListField(
+        child=serializers.CharField(max_length=120),
+        required=False,
+        allow_empty=True,
+    )

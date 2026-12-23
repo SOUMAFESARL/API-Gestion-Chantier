@@ -23,11 +23,37 @@ from apps.projets.serializers.alertes_retard import (
 )
 
 __all__ = [
+    "AlerteRetardIgnorerView",
     "AlerteRetardListView",
+    "AlerteRetardPrendreEnChargeView",
     "AlerteRetardResoudreView",
     "est_cp_du_projet",
     "est_do",
 ]
+
+
+def _notifier_changement_statut_alerte(alerte, ancien_statut: str, auteur, commentaire: str) -> None:
+    """Envoie un courriel à tous les destinataires initiaux lors d'un changement de statut."""
+    from apps.core.emails import envoyer
+
+    emails = sorted({u.email for u in alerte.destinataires.all() if u.email})
+    if not emails:
+        return
+    cible = alerte.element.libelle if alerte.element else alerte.projet.nom
+    sujet = f"[Alerte {alerte.get_niveau_display()}] {cible} — statut : {alerte.get_statut_display()}"
+    message = (
+        f"L'alerte sur « {cible} » (projet {alerte.projet.reference}) est passée "
+        f"de {ancien_statut} à {alerte.statut}.\n"
+        f"Par : {auteur.get_full_name() or auteur.email}\n"
+        f"Commentaire : {commentaire or '—'}"
+    )
+    for destinataire in emails:
+        envoyer(
+            "notification_action",
+            sujet,
+            destinataire,
+            {"sujet": sujet, "message": message, "titre": sujet, "corps": message},
+        )
 
 
 def est_do(utilisateur) -> bool:
@@ -259,5 +285,115 @@ class AlerteRetardResoudreView(APIView):
                 adresse_ip=extraire_ip_client(request),
                 appareil=request.headers.get("User-Agent", "")[:255],
             )
+            transaction.on_commit(
+                lambda: _notifier_changement_statut_alerte(alerte, statut_avant, user, commentaire)
+            )
 
+        return Response(AlerteRetardSerializer(alerte).data, status=status.HTTP_200_OK)
+
+
+class AlerteRetardPrendreEnChargeView(APIView):
+    """`PATCH /api/v1/alertes-retard/{id}/prendre-en-charge/` — Passe l'alerte à EN_COURS."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(summary="Prendre en charge une alerte de retard (EN_COURS)", tags=["alertes-retard"])
+    def patch(self, request, pk):
+        alerte = get_object_or_404(
+            AlerteRetard.objects.select_related("projet", "element", "element__niveau", "resolue_par"),
+            pk=pk,
+            supprime_le__isnull=True,
+            projet__supprime_le__isnull=True,
+        )
+        user = request.user
+        if est_dg(user) or not (est_do(user) or est_cp_du_projet(user, alerte.projet)):
+            raise PermissionDenied(
+                "Seuls le Chef de Projet du projet concerné et un Directeur des Opérations (DO) "
+                "peuvent prendre en charge cette alerte."
+            )
+        if alerte.statut != StatutAlerteRetard.OUVERTE:
+            raise ErreurMetier("Seule une alerte ouverte peut être passée en cours.")
+
+        commentaire = str(request.data.get("commentaire_resolution") or "").strip()
+        statut_avant = alerte.statut
+        with transaction.atomic():
+            alerte.statut = StatutAlerteRetard.EN_COURS
+            if commentaire:
+                alerte.commentaire_resolution = commentaire
+            alerte.save(update_fields=["statut", "commentaire_resolution", "modifie_le"])
+            journaliser(
+                action=ActionAudit.MODIFICATION,
+                type_entite="AlerteRetard",
+                entite_id=alerte.id,
+                utilisateur_id=user.id,
+                valeur_avant={"statut": statut_avant},
+                valeur_apres={"statut": StatutAlerteRetard.EN_COURS, "commentaire": commentaire},
+                adresse_ip=extraire_ip_client(request),
+                appareil=request.headers.get("User-Agent", "")[:255],
+            )
+            transaction.on_commit(
+                lambda: _notifier_changement_statut_alerte(alerte, statut_avant, user, commentaire)
+            )
+        return Response(AlerteRetardSerializer(alerte).data, status=status.HTTP_200_OK)
+
+
+class AlerteRetardIgnorerView(APIView):
+    """`PATCH /api/v1/alertes-retard/{id}/ignorer/` — Passe l'alerte à IGNOREE."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(summary="Ignorer une alerte de retard (IGNOREE)", tags=["alertes-retard"])
+    def patch(self, request, pk):
+        alerte = get_object_or_404(
+            AlerteRetard.objects.select_related("projet", "element", "element__niveau", "resolue_par"),
+            pk=pk,
+            supprime_le__isnull=True,
+            projet__supprime_le__isnull=True,
+        )
+        user = request.user
+        if est_dg(user) or not (est_do(user) or est_cp_du_projet(user, alerte.projet)):
+            raise PermissionDenied(
+                "Seuls le Chef de Projet du projet concerné et un Directeur des Opérations (DO) "
+                "peuvent ignorer cette alerte."
+            )
+        if alerte.statut in (StatutAlerteRetard.RESOLUE, StatutAlerteRetard.IGNOREE):
+            raise ErreurMetier("Cette alerte de retard est déjà résolue ou ignorée.")
+
+        serializer = AlerteRetardResolutionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        commentaire = serializer.validated_data["commentaire_resolution"]
+        moment = timezone.now()
+        statut_avant = alerte.statut
+        with transaction.atomic():
+            alerte.statut = StatutAlerteRetard.IGNOREE
+            alerte.commentaire_resolution = commentaire
+            alerte.resolue_par = user
+            alerte.resolue_le = moment
+            alerte.save(
+                update_fields=[
+                    "statut",
+                    "commentaire_resolution",
+                    "resolue_par",
+                    "resolue_le",
+                    "modifie_le",
+                ]
+            )
+            journaliser(
+                action=ActionAudit.MODIFICATION,
+                type_entite="AlerteRetard",
+                entite_id=alerte.id,
+                utilisateur_id=user.id,
+                valeur_avant={"statut": statut_avant},
+                valeur_apres={
+                    "statut": StatutAlerteRetard.IGNOREE,
+                    "commentaire_resolution": commentaire,
+                    "resolue_par_id": str(user.id),
+                    "resolue_le": moment.isoformat(),
+                },
+                adresse_ip=extraire_ip_client(request),
+                appareil=request.headers.get("User-Agent", "")[:255],
+            )
+            transaction.on_commit(
+                lambda: _notifier_changement_statut_alerte(alerte, statut_avant, user, commentaire)
+            )
         return Response(AlerteRetardSerializer(alerte).data, status=status.HTTP_200_OK)

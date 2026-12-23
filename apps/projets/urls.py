@@ -3,7 +3,9 @@
 from django.urls import path, re_path
 
 from apps.projets.views import (
+    AlerteRetardIgnorerView,
     AlerteRetardListView,
+    AlerteRetardPrendreEnChargeView,
     AlerteRetardResoudreView,
     ArretChantierDetailView,
     MeteoProjetView,
@@ -472,6 +474,16 @@ urlpatterns = [
         "alertes-retard/<uuid:pk>/resoudre/",
         AlerteRetardResoudreView.as_view(),
         name="alerte-retard-resoudre",
+    ),
+    path(
+        "alertes-retard/<uuid:pk>/prendre-en-charge/",
+        AlerteRetardPrendreEnChargeView.as_view(),
+        name="alerte-retard-prendre-en-charge",
+    ),
+    path(
+        "alertes-retard/<uuid:pk>/ignorer/",
+        AlerteRetardIgnorerView.as_view(),
+        name="alerte-retard-ignorer",
     ),
     # Calendrier d'entreprise (SFD F3 §6 & Erratum E-4)
     path("calendrier/", CalendrierEntrepriseView.as_view(), name="calendrier-entreprise"),

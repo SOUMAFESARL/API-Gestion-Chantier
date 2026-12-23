@@ -42,7 +42,12 @@ from apps.projets.services.affectations import (
     verifier_peut_gerer_chef_projet,
 )
 from apps.projets.services.indicateurs_temporels import calendrier_pour_projets
-from apps.projets.views.alertes_retard import AlerteRetardListView, AlerteRetardResoudreView
+from apps.projets.views.alertes_retard import (
+    AlerteRetardIgnorerView,
+    AlerteRetardListView,
+    AlerteRetardPrendreEnChargeView,
+    AlerteRetardResoudreView,
+)
 from apps.projets.views.arret_chantier import (
     ArretChantierDetailView,
     ProjetArretChantierListCreateView,
@@ -79,7 +84,9 @@ from apps.projets.views.sante import (
 from apps.projets.views.tableau_de_bord import TableauDeBordView
 
 __all__ = [
+    "AlerteRetardIgnorerView",
     "AlerteRetardListView",
+    "AlerteRetardPrendreEnChargeView",
     "AlerteRetardResoudreView",
     "ArretChantierDetailView",
     "CalendrierEntrepriseView",

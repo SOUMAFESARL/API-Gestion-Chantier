@@ -34,6 +34,12 @@ from apps.stock.views import (
     TransfertExpedierView,
 )
 from apps.stock.views.consultation import JournalStockView, RupturesStockView, SoldesStockView
+from apps.stock.views.excel import (
+    ArticlesImporterExcelView,
+    ArticlesModeleExcelView,
+    InventaireImporterExcelView,
+    InventaireModeleExcelView,
+)
 
 app_name = "stock"
 
@@ -43,6 +49,16 @@ urlpatterns = [
     path("stocks/journal/", JournalStockView.as_view(), name="stocks-journal"),
     path("stocks/etat/", StockEtatView.as_view(), name="stocks-etat"),
     path("stocks/articles/", ArticleCreateView.as_view(), name="stocks-articles-creer"),
+    path(
+        "stocks/articles/modele-excel/",
+        ArticlesModeleExcelView.as_view(),
+        name="stocks-articles-modele-excel",
+    ),
+    path(
+        "stocks/articles/importer-excel/",
+        ArticlesImporterExcelView.as_view(),
+        name="stocks-articles-importer-excel",
+    ),
     path("stocks/articles/<uuid:pk>/", ArticleDetailView.as_view(), name="stocks-articles-detail"),
     path("stocks/seuils/", SeuilChantierView.as_view(), name="stocks-seuils"),
     path("stocks/demandes/", DemandeCreateView.as_view(), name="stocks-demandes-creer"),
@@ -112,6 +128,16 @@ urlpatterns = [
         "stocks/inventaires/<uuid:pk>/valider/",
         InventaireValiderView.as_view(),
         name="stocks-inventaires-valider",
+    ),
+    path(
+        "stocks/inventaires/<uuid:pk>/modele-excel/",
+        InventaireModeleExcelView.as_view(),
+        name="stocks-inventaires-modele-excel",
+    ),
+    path(
+        "stocks/inventaires/<uuid:pk>/importer-excel/",
+        InventaireImporterExcelView.as_view(),
+        name="stocks-inventaires-importer-excel",
     ),
     # Parc d'engins & matériel
     path("equipements/", EquipementListCreateView.as_view(), name="equipements-liste-creer"),

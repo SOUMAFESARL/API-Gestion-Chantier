@@ -37,6 +37,19 @@ class Tiers(ModeleEntreprise):
         blank=True,
     )
     est_actif = models.BooleanField(_("est actif"), default=True)
+    contrat_fichier = models.FileField(
+        _("fichier contrat"),
+        upload_to="tiers/contrats/",
+        null=True,
+        blank=True,
+        help_text=_("Contrat facultatif associé au tiers ou partenaire."),
+    )
+    contrat_nom = models.CharField(
+        _("nom du fichier contrat"),
+        max_length=255,
+        blank=True,
+        default="",
+    )
 
     class Meta:
         db_table = "tiers"

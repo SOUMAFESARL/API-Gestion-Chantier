@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status
-from rest_framework.parsers import JSONParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -38,6 +39,7 @@ from apps.tiers.services import (
 __all__ = [
     "TiersArticleDetailView",
     "TiersArticlesListCreateView",
+    "TiersContratView",
     "TiersDetailView",
     "TiersHistoriqueAchatsView",
     "TiersListCreateView",
@@ -299,3 +301,46 @@ class TiersHistoriqueAchatsView(APIView):
         tiers = get_object_or_404(Tiers, pk=tiers_id)
         historique = historique_achats_du_tiers(tiers, request.user, request=request)
         return Response({"results": historique}, status=status.HTTP_200_OK)
+
+
+class TiersContratView(APIView):
+    """`GET`, `POST`, `DELETE /api/v1/tiers/<uuid:pk>/contrat/` — Pièce jointe contrat facultative."""
+
+    parser_classes = [MultiPartParser, FormParser]
+
+    def get_permissions(self):
+        if self.request.method in ("POST", "DELETE"):
+            return [IsAuthenticated(), APermission.pour("tiers.ecrire")()]
+        return [IsAuthenticated(), APermission.pour("tiers.lire")()]
+
+    @extend_schema(summary="Télécharger le contrat associé au tiers", tags=["tiers"])
+    def get(self, request, pk):
+        tiers = get_object_or_404(Tiers, pk=pk)
+        if not tiers.contrat_fichier:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        nom = tiers.contrat_nom or "contrat"
+        return FileResponse(tiers.contrat_fichier.open("rb"), as_attachment=True, filename=nom)
+
+    @extend_schema(summary="Téléverser le contrat facultatif d'un tiers", tags=["tiers"])
+    def post(self, request, pk):
+        tiers = get_object_or_404(Tiers, pk=pk)
+        fichier = request.FILES.get("fichier") or request.FILES.get("file")
+        if not fichier:
+            return Response(
+                {"detail": "Veuillez fournir un fichier dans le champ 'fichier'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        tiers.contrat_fichier = fichier
+        tiers.contrat_nom = fichier.name[:255]
+        tiers.save(update_fields=["contrat_fichier", "contrat_nom", "modifie_le"])
+        return Response(TiersSerializer(tiers, context={"request": request}).data)
+
+    @extend_schema(summary="Retirer le contrat d'un tiers", tags=["tiers"])
+    def delete(self, request, pk):
+        tiers = get_object_or_404(Tiers, pk=pk)
+        if tiers.contrat_fichier:
+            tiers.contrat_fichier.delete(save=False)
+            tiers.contrat_fichier = None
+            tiers.contrat_nom = ""
+            tiers.save(update_fields=["contrat_fichier", "contrat_nom", "modifie_le"])
+        return Response(status=status.HTTP_204_NO_CONTENT)

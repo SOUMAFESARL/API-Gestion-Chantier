@@ -43,6 +43,7 @@ class TiersSerializer(serializers.ModelSerializer):
     roles = RoleTiersSerializer(many=True, read_only=True)
     roles_codes = serializers.SerializerMethodField()
     nombre_projets = serializers.SerializerMethodField()
+    contrat_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Tiers
@@ -59,12 +60,20 @@ class TiersSerializer(serializers.ModelSerializer):
             "ville",
             "note_evaluation",
             "est_actif",
+            "contrat_nom",
+            "contrat_url",
             "roles",
             "roles_codes",
             "nombre_projets",
             "cree_le",
             "modifie_le",
         ]
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_contrat_url(self, obj: Tiers) -> str | None:
+        if not obj.contrat_fichier:
+            return None
+        return f"/tiers/{obj.pk}/contrat/"
 
     @extend_schema_field(serializers.ListField(child=serializers.CharField()))
     def get_roles_codes(self, obj: Tiers) -> list[str]:

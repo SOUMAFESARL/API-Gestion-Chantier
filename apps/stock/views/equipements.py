@@ -49,9 +49,14 @@ class EquipementListCreateView(APIView):
         if self.request.method == "POST":
             return [
                 IsAuthenticated(),
-                PermissionStock.parmi("stock.bc_emettre", "stock.reception_saisir")(),
+                PermissionStock.parmi(
+                    "stock.equipement_gerer", "stock.bc_emettre", "stock.reception_saisir"
+                )(),
             ]
-        return [IsAuthenticated(), PermissionStock.parmi("stock.lire")()]
+        return [
+            IsAuthenticated(),
+            PermissionStock.parmi("stock.equipement_lire", "stock.lire")(),
+        ]
 
     @extend_schema(summary="Lister les engins et matériels du parc", tags=["equipements"])
     def get(self, request):
@@ -80,9 +85,14 @@ class EquipementDetailView(APIView):
         if self.request.method in ("PATCH", "DELETE"):
             return [
                 IsAuthenticated(),
-                PermissionStock.parmi("stock.bc_emettre", "stock.reception_saisir")(),
+                PermissionStock.parmi(
+                    "stock.equipement_gerer", "stock.bc_emettre", "stock.reception_saisir"
+                )(),
             ]
-        return [IsAuthenticated(), PermissionStock.parmi("stock.lire")()]
+        return [
+            IsAuthenticated(),
+            PermissionStock.parmi("stock.equipement_lire", "stock.lire")(),
+        ]
 
     @extend_schema(summary="Détail d'un engin du parc", tags=["equipements"])
     def get(self, request, pk):
@@ -113,7 +123,9 @@ class EquipementMobiliserView(APIView):
     parser_classes = [JSONParser]
     permission_classes = [
         IsAuthenticated,
-        PermissionStock.parmi("stock.reception_saisir", "stock.bc_emettre"),
+        PermissionStock.parmi(
+            "stock.equipement_mobiliser", "stock.reception_saisir", "stock.bc_emettre"
+        ),
     ]
 
     @extend_schema(
@@ -135,7 +147,9 @@ class EquipementCloturerMobilisationView(APIView):
     parser_classes = [JSONParser]
     permission_classes = [
         IsAuthenticated,
-        PermissionStock.parmi("stock.reception_saisir", "stock.bc_emettre"),
+        PermissionStock.parmi(
+            "stock.equipement_mobiliser", "stock.reception_saisir", "stock.bc_emettre"
+        ),
     ]
 
     @extend_schema(
@@ -157,7 +171,9 @@ class EquipementInterventionView(APIView):
     parser_classes = [JSONParser]
     permission_classes = [
         IsAuthenticated,
-        PermissionStock.parmi("stock.reception_saisir", "stock.bc_emettre"),
+        PermissionStock.parmi(
+            "stock.equipement_maintenance", "stock.reception_saisir", "stock.bc_emettre"
+        ),
     ]
 
     @extend_schema(

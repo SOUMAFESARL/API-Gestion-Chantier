@@ -39,8 +39,10 @@ def formater_client_plateforme(ent: Entreprise) -> dict:
     abonnement = (
         ent.abonnements.filter(
             statut__in=[Abonnement.Statut.ACTIF, Abonnement.Statut.ESSAI]
-        ).first()
-        or ent.abonnements.first()
+        )
+        .order_by("-cree_le")
+        .first()
+        or ent.abonnements.order_by("-cree_le").first()
     )
 
     ref_transaction = ""
@@ -71,7 +73,7 @@ def formater_client_plateforme(ent: Entreprise) -> dict:
     )
     date_fin_iso = (
         abonnement.date_fin.isoformat()
-        if abonnement
+        if abonnement and abonnement.date_fin
         else (ent.date_inscription.date() + timedelta(days=14)).isoformat()
     )
 
@@ -84,6 +86,11 @@ def formater_client_plateforme(ent: Entreprise) -> dict:
         "date_fin": date_fin_iso,
         "fin_essai": (
             abonnement.fin_essai.isoformat() if (abonnement and abonnement.fin_essai) else None
+        ),
+        "lecture_seule_depuis": (
+            abonnement.lecture_seule_depuis.isoformat()
+            if (abonnement and abonnement.lecture_seule_depuis)
+            else None
         ),
         "renouvellement_auto": (abonnement.renouvellement_auto if abonnement else True),
     }
@@ -128,8 +135,6 @@ def formater_client_plateforme(ent: Entreprise) -> dict:
             active_le = demande.utilise_le.isoformat()
 
     statut_client = ent.statut
-    if ent.statut == StatutEntreprise.ESSAI and not active_le and nb_utilisateurs <= 1:
-        statut_client = "EN_ATTENTE"
 
     return {
         "modules": modules_du_client(ent),

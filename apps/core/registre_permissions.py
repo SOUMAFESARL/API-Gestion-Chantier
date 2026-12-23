@@ -227,6 +227,31 @@ REGISTRE: dict[str, DefPermission] = {
             3,
             "Valider un inventaire physique",
         ),
+        # Parc engins et matériels (rattaché au module stock).
+        DefPermission(
+            "stock.equipement_lire",
+            "stock",
+            1,
+            "Consulter le parc engins et matériels",
+        ),
+        DefPermission(
+            "stock.equipement_gerer",
+            "stock",
+            2,
+            "Créer, modifier et supprimer des engins et matériels",
+        ),
+        DefPermission(
+            "stock.equipement_mobiliser",
+            "stock",
+            2,
+            "Mobiliser et libérer un engin ou matériel sur chantier",
+        ),
+        DefPermission(
+            "stock.equipement_maintenance",
+            "stock",
+            2,
+            "Enregistrer un entretien ou une panne sur un engin",
+        ),
         # A2 Études & Visas
         DefPermission(
             "etudes.lire",

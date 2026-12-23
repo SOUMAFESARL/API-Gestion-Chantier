@@ -20,6 +20,11 @@ class AbonnementClientSerializer(serializers.Serializer):
     fin_essai = serializers.CharField(
         allow_null=True, required=False, help_text="Date de fin d'essai si applicable."
     )
+    lecture_seule_depuis = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="Date de passage en lecture seule si applicable.",
+    )
     renouvellement_auto = serializers.BooleanField(
         help_text="Indique si le renouvellement automatique est activé."
     )
@@ -68,7 +73,7 @@ class ClientPlateformeSerializer(serializers.Serializer):
         help_text="Numéros de contact de l'entreprise cliente.",
     )
     statut = serializers.CharField(
-        help_text="Statut de l'entreprise (EN_ATTENTE, ACTIF, SUSPENDU, RESILIE)."
+        help_text="Statut de l'entreprise (ESSAI, ACTIF, SUSPENDU, RESILIE)."
     )
     cree_le = serializers.CharField(help_text="Date d'inscription au format ISO.")
     active_le = serializers.CharField(

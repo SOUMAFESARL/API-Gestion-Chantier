@@ -98,8 +98,13 @@ def reactiver_client_plateforme(
             abt.statut = Abonnement.Statut.ESSAI
         else:
             abt.statut = Abonnement.Statut.ACTIF
+        abt.lecture_seule_depuis = None
         abt.renouvellement_auto = True
-        abt.save(update_fields=["statut", "renouvellement_auto", "modifie_le"])
+        champs_maj = ["statut", "lecture_seule_depuis", "renouvellement_auto", "modifie_le"]
+        if abt.date_fin is None or abt.date_fin < aujourdhui:
+            abt.date_fin = aujourdhui + timedelta(days=30)
+            champs_maj.append("date_fin")
+        abt.save(update_fields=champs_maj)
 
     JournalPlateforme.objects.create(
         utilisateur_id=admin_user.id if admin_user else None,
@@ -314,8 +319,10 @@ def activer_abonnement_client_plateforme(
     abonnement = (
         ent.abonnements.filter(
             statut__in=[Abonnement.Statut.ACTIF, Abonnement.Statut.ESSAI]
-        ).first()
-        or ent.abonnements.first()
+        )
+        .order_by("-cree_le")
+        .first()
+        or ent.abonnements.order_by("-cree_le").first()
     )
     if not abonnement:
         raise ErreurConflit(detail="Cette entreprise n'a aucun abonnement à activer.")
@@ -324,7 +331,8 @@ def activer_abonnement_client_plateforme(
             detail="Un abonnement résilié ne peut pas être activé directement."
         )
     if (
-        abonnement.statut == Abonnement.Statut.ACTIF
+        ent.statut == StatutEntreprise.ACTIF
+        and abonnement.statut == Abonnement.Statut.ACTIF
         and abonnement.lecture_seule_depuis is None
     ):
         raise ErreurConflit(detail="L'abonnement de cette entreprise est déjà actif.")
@@ -339,12 +347,12 @@ def activer_abonnement_client_plateforme(
         abonnement.fin_essai = None
         abonnement.lecture_seule_depuis = None
         champs_maj = ["statut", "fin_essai", "lecture_seule_depuis", "modifie_le"]
-        if abonnement.date_fin < aujourdhui:
+        if abonnement.date_fin is None or abonnement.date_fin < aujourdhui:
             abonnement.date_fin = aujourdhui + timedelta(days=30)
             champs_maj.append("date_fin")
         abonnement.save(update_fields=champs_maj)
 
-        if ent.statut == StatutEntreprise.EN_ATTENTE:
+        if ent.statut == StatutEntreprise.ESSAI:
             ent.statut = StatutEntreprise.ACTIF
             ent.save(update_fields=["statut"])
 

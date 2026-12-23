@@ -54,8 +54,7 @@ class AlerteRetard(ModeleEntreprise):
     )
     niveau = models.CharField(
         _("niveau"),
-        max_length=10,
-        choices=NiveauAlerteRetard.choices,
+        max_length=40,
     )
     delta_pts = models.DecimalField(
         _("delta retard en points"),

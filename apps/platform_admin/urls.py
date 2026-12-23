@@ -1,5 +1,9 @@
 from django.urls import path, re_path
 
+from apps.projets.views.categories_alertes import (
+    ModeleCategorieAlerteDetailView,
+    ModeleCategorieAlerteListCreateView,
+)
 from apps.platform_admin.views import (
     ActionsJournalPlateformeView,
     ActiverAbonnementClientPlateformeView,
@@ -235,6 +239,16 @@ urlpatterns = [
     path("admin/modules/<uuid:pk>/desactiver/", AdminModuleDesactiverView.as_view(), name="admin-modules-desactiver"),
     path("admin/modules/<uuid:pk>/reactiver/", AdminModuleReactiverView.as_view(), name="admin-modules-reactiver"),
     path("admins/modules/", AdminModuleListCreateView.as_view(), name="admins-modules-liste-creer"),
+    path(
+        "admins/alertes/categories-defaut/",
+        ModeleCategorieAlerteListCreateView.as_view(),
+        name="admins-alertes-categories-defaut-liste-creer",
+    ),
+    path(
+        "admins/alertes/categories-defaut/<uuid:pk>/",
+        ModeleCategorieAlerteDetailView.as_view(),
+        name="admins-alertes-categories-defaut-detail",
+    ),
     path("admins/modules/<uuid:pk>/", AdminModuleDetailUpdateDeleteView.as_view(), name="admins-modules-detail-modifier-supprimer"),
     path("admins/modules/<uuid:pk>/permissions/", AdminModuleAffecterPermissionsView.as_view(), name="admins-modules-affecter-permissions"),
     path("admins/modules/<uuid:pk>/desactiver/", AdminModuleDesactiverView.as_view(), name="admins-modules-desactiver"),

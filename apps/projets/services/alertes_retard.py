@@ -192,7 +192,7 @@ def permissions_recevant(niveau: str) -> set[str]:
     """Une permission d'alerte vaut « à partir de ce niveau » : qui reçoit les alertes modérées
     reçoit aussi les élevées et les critiques — comme le conducteur et le chef de projet avant."""
     codes = [code for _, code in PERMISSIONS_ALERTE]
-    rang = next(i for i, (n, _) in enumerate(PERMISSIONS_ALERTE) if n == niveau)
+    rang = next((i for i, (n, _) in enumerate(PERMISSIONS_ALERTE) if n == niveau), len(codes) - 1)
     return set(codes[: rang + 1])
 
 
@@ -268,11 +268,17 @@ def detecter_alertes_retard(
     else:
         date_ref = timezone.localdate()
 
-    # 1. Lecture dynamique des seuils dans les réglages
-    seuil_modere = float(settings.F3_SEUILS_RETARD_PTS["MODERE"])
-    seuil_eleve = float(settings.F3_SEUILS_RETARD_PTS["ELEVE"])
-    seuil_critique = float(settings.F3_SEUILS_RETARD_PTS["CRITIQUE"])
-    seuil_indice_sante = settings.F3_SEUIL_INDICE_SANTE_CRITIQUE
+    # 1. Lecture dynamique des seuils (Projet → Entreprise → Défaut plateforme → Réglages)
+    from apps.projets.services.categories_alertes import (
+        categories_effectives,
+        evaluer_categorie_retard,
+        seuil_sante_effectif,
+    )
+
+    cats_retard = categories_effectives(projet)
+    rangs_retard = {c["code"]: idx + 1 for idx, c in enumerate(cats_retard)}
+    seuil_modere = min((c["seuil_min"] for c in cats_retard), default=float(settings.F3_SEUILS_RETARD_PTS["MODERE"]))
+    seuil_indice_sante = seuil_sante_effectif(projet)
 
     # 2. Les cases suivies : niveaux cochés « alerter à ce niveau », à défaut les racines.
     #    Une alerte par problème : les feuilles en retard en dessous en sont les causes.
@@ -317,13 +323,8 @@ def detecter_alertes_retard(
         if delta is None:
             continue
 
-        niveau_case: str | None = None
-        if delta > seuil_critique:
-            niveau_case = NiveauAlerteRetard.CRITIQUE
-        elif delta > seuil_eleve:
-            niveau_case = NiveauAlerteRetard.ELEVE
-        elif delta > seuil_modere:
-            niveau_case = NiveauAlerteRetard.MODERE
+        cat_atteinte = evaluer_categorie_retard(delta, cats_retard)
+        niveau_case: str | None = cat_atteinte["code"] if cat_atteinte else None
 
         if not niveau_case:
             continue
@@ -336,10 +337,10 @@ def detecter_alertes_retard(
             supprime_le__isnull=True,
         )
         max_rang_ouvert = max(
-            [ORDRE_NIVEAUX.get(a.niveau, 0) for a in alertes_ouvertes],
+            [rangs_retard.get(a.niveau, ORDRE_NIVEAUX.get(a.niveau, 0)) for a in alertes_ouvertes],
             default=0,
         )
-        rang_atteint = ORDRE_NIVEAUX.get(niveau_case, 0)
+        rang_atteint = rangs_retard.get(niveau_case, ORDRE_NIVEAUX.get(niveau_case, 1))
         if rang_atteint <= max_rang_ouvert:
             continue
 

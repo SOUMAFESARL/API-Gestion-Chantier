@@ -8,6 +8,7 @@ Module CDC   : 1
 """
 
 from .alerte_retard import AlerteRetard, NiveauAlerteRetard, StatutAlerteRetard
+from .categorie_alerte import CategorieAlerte, ModeleCategorieAlerte, TypeAlerteConfig
 from .arret_chantier import ArretChantier
 from .avenant import Avenant
 from .calendrier import ExceptionCalendrier, SemaineType
@@ -44,6 +45,7 @@ __all__ = [
     "AlerteRetard",
     "ArretChantier",
     "Avenant",
+    "CategorieAlerte",
     "Dependance",
     "Element",
     "EquipeChantier",
@@ -54,6 +56,7 @@ __all__ = [
     "MembreEquipeChantier",
     "MiseAJourInline",
     "ModeMesure",
+    "ModeleCategorieAlerte",
     "ModeleDecoupageEntreprise",
     "MotifReport",
     "NiveauAlerteRetard",
@@ -69,6 +72,7 @@ __all__ = [
     "SemaineType",
     "StatutAlerteRetard",
     "TypeDependance",
+    "TypeAlerteConfig",
     "TypeObjetHistorique",
     "ValeurListeEntreprise",
 ]

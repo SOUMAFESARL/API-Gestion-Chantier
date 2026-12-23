@@ -2,6 +2,10 @@
 
 from django.urls import path, re_path
 
+from apps.projets.views.categories_alertes import (
+    CategorieAlerteDetailView,
+    CategorieAlerteListCreateView,
+)
 from apps.projets.views import (
     AlerteRetardIgnorerView,
     AlerteRetardListView,
@@ -469,6 +473,16 @@ urlpatterns = [
         "alertes-retard/",
         AlerteRetardListView.as_view(),
         name="alerte-retard-liste",
+    ),
+    path(
+        "alertes-retard/categories/",
+        CategorieAlerteListCreateView.as_view(),
+        name="alerte-retard-categories-liste-creer",
+    ),
+    path(
+        "alertes-retard/categories/<uuid:pk>/",
+        CategorieAlerteDetailView.as_view(),
+        name="alerte-retard-categories-detail",
     ),
     path(
         "alertes-retard/<uuid:pk>/resoudre/",

@@ -17,10 +17,13 @@ from apps.projets.models import Dependance
 from apps.projets.selectors.arbre import charger_arbre
 
 __all__ = [
+    "STATUTS_ETUDE_VALIDES",
     "VerrouEtudesMarchePublic",
     "elements_travaux_bloques_par_dossier",
+    "elements_travaux_couverts_par_dossier",
     "est_dossier_bloquant",
     "evaluer_verrou_etudes_projet",
+    "verifier_verrou_travaux_pour_element",
     "verifier_verrou_travaux_pour_journal",
 ]
 
@@ -33,6 +36,7 @@ class VerrouEtudesMarchePublic(ErreurMetier):
     """Démarrage ou saisie travaux refusée sur marché public faute de visa BPE ou dérogation."""
 
     status_code = 409
+    code_metier = "verrou_etudes_marche_public"
     default_code = "verrou_etudes_marche_public"
     default_detail = (
         "Ce chantier est un marché public : des dossiers d'études techniques doivent "
@@ -73,22 +77,21 @@ def _feuilles_travaux_sous(element, arbre) -> set[UUID]:
     return resultat
 
 
-def elements_travaux_bloques_par_dossier(
+def elements_travaux_couverts_par_dossier(
     dossier: DossierEtude,
     arbre=None,
     *,
     dependances_par_pred: dict[UUID, list[UUID]] | None = None,
 ) -> set[UUID]:
-    """Identifie les feuilles `TRAVAUX` bloquées par un dossier d'étude (arbitrage A3).
+    """Identifie les feuilles `TRAVAUX` ciblées par un dossier d'étude (indépendamment du statut).
 
     - Portée `GLOBALE` : toutes les feuilles actives de nature `TRAVAUX`.
     - Portée `CIBLEE` :
-      1. d'abord les tâches `TRAVAUX` successeuses des tâches `ETUDE` liées via `Dependance` ;
-      2. à défaut (aucune dépendance travaux), les tâches `TRAVAUX` du même lot parent.
+      1. les éléments/lots travaux ciblés explicitement (`elements_travaux_verrouilles`) ;
+      2. les tâches `TRAVAUX` successeuses des tâches `ETUDE` liées via `Dependance` ;
+      3. à défaut (aucun ciblage explicite ni dépendance travaux), les tâches `TRAVAUX`
+         du même lot parent que les tâches `ETUDE` liées.
     """
-    if not est_dossier_bloquant(dossier):
-        return set()
-
     if arbre is None:
         arbre = charger_arbre(dossier.projet, actifs_seulement=True)
 
@@ -97,29 +100,36 @@ def elements_travaux_bloques_par_dossier(
             e.pk for e in arbre.feuilles() if e.est_actif and e.nature == NatureElement.TRAVAUX
         }
 
+    bloques_explicites: set[UUID] = set()
+    for cible in dossier.elements_travaux_verrouilles.all():
+        if cible.supprime_le is not None or not cible.est_actif:
+            continue
+        noeud = arbre.par_id.get(cible.pk)
+        if noeud is not None:
+            bloques_explicites |= _feuilles_travaux_sous(noeud, arbre)
+
     etudes_liees = [e for e in dossier.elements.all() if e.supprime_le is None and e.est_actif]
-    if not etudes_liees:
-        return set()
-
-    etude_ids = {e.pk for e in etudes_liees}
-    if dependances_par_pred is None:
-        deps = Dependance.objects.filter(
-            projet=dossier.projet,
-            predecesseur_id__in=etude_ids,
-        ).values_list("predecesseur_id", "successeur_id")
-        dependances_par_pred = {}
-        for pred_id, succ_id in deps:
-            dependances_par_pred.setdefault(pred_id, []).append(succ_id)
-
     bloques_dependances: set[UUID] = set()
-    for etude_id in etude_ids:
-        for succ_id in dependances_par_pred.get(etude_id, ()):
-            succ = arbre.par_id.get(succ_id)
-            if succ is not None:
-                bloques_dependances |= _feuilles_travaux_sous(succ, arbre)
+    if etudes_liees:
+        etude_ids = {e.pk for e in etudes_liees}
+        if dependances_par_pred is None:
+            deps = Dependance.objects.filter(
+                projet=dossier.projet,
+                predecesseur_id__in=etude_ids,
+            ).values_list("predecesseur_id", "successeur_id")
+            dependances_par_pred = {}
+            for pred_id, succ_id in deps:
+                dependances_par_pred.setdefault(pred_id, []).append(succ_id)
 
-    if bloques_dependances:
-        return bloques_dependances
+        for etude_id in etude_ids:
+            for succ_id in dependances_par_pred.get(etude_id, ()):
+                succ = arbre.par_id.get(succ_id)
+                if succ is not None:
+                    bloques_dependances |= _feuilles_travaux_sous(succ, arbre)
+
+    cibles_directes = bloques_explicites | bloques_dependances
+    if cibles_directes:
+        return cibles_directes
 
     bloques_parent: set[UUID] = set()
     for el in etudes_liees:
@@ -131,6 +141,22 @@ def elements_travaux_bloques_par_dossier(
     return bloques_parent
 
 
+def elements_travaux_bloques_par_dossier(
+    dossier: DossierEtude,
+    arbre=None,
+    *,
+    dependances_par_pred: dict[UUID, list[UUID]] | None = None,
+) -> set[UUID]:
+    """Identifie les feuilles `TRAVAUX` effectivement bloquées par un dossier d'étude."""
+    if not est_dossier_bloquant(dossier):
+        return set()
+    return elements_travaux_couverts_par_dossier(
+        dossier,
+        arbre=arbre,
+        dependances_par_pred=dependances_par_pred,
+    )
+
+
 def evaluer_verrou_etudes_projet(projet, arbre=None) -> dict[str, Any]:
     """Synthétise l'état du verrou d'études et des dérogations actives pour un projet."""
     est_public = getattr(projet, "nature_projet", None) == NatureProjet.PUBLIC
@@ -138,7 +164,10 @@ def evaluer_verrou_etudes_projet(projet, arbre=None) -> dict[str, Any]:
         DossierEtude.objects.filter(projet=projet)
         .select_related("projet")
         .prefetch_related(
-            "elements", "derogations__accorde_par", "derogations__accord_moa_document"
+            "elements",
+            "elements_travaux_verrouilles",
+            "derogations__accorde_par",
+            "derogations__accord_moa_document",
         )
     )
     if arbre is None:
@@ -251,3 +280,11 @@ def verifier_verrou_travaux_pour_journal(projet, activites_ids) -> None:
                 "dossiers_bloquants": dossiers_concernes,
             },
         )
+
+
+def verifier_verrou_travaux_pour_element(element) -> None:
+    """Applique le verrou marché public sur la mesure directe ou clôture manuelle d'une tâche
+    de travaux depuis le découpage (les tâches d'étude restent toujours mesurables)."""
+    if getattr(element, "nature", None) != NatureElement.TRAVAUX:
+        return
+    verifier_verrou_travaux_pour_journal(element.projet, [element.pk])

@@ -7,6 +7,8 @@ from apps.etudes.serializers.dossiers import (
     DossierEtudeCreationSerializer,
     DossierEtudeModificationSerializer,
     DossierEtudeSerializer,
+    LeveeReservesEtudeSerializer,
+    RevocationDerogationEtudeSerializer,
     VisaEtudeCreationSerializer,
     VisaEtudeSerializer,
 )
@@ -18,6 +20,8 @@ __all__ = [
     "DossierEtudeCreationSerializer",
     "DossierEtudeModificationSerializer",
     "DossierEtudeSerializer",
+    "LeveeReservesEtudeSerializer",
+    "RevocationDerogationEtudeSerializer",
     "VisaEtudeCreationSerializer",
     "VisaEtudeSerializer",
 ]

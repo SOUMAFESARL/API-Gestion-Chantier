@@ -21,11 +21,18 @@ from apps.core.enums import (
 )
 from apps.core.exceptions import ErreurConflit, ErreurMetier
 from apps.etudes.models import DossierEtude
+from apps.etudes.services.delais import DELAI_INSTRUCTION_DEFAUT_JOURS
+from apps.etudes.services.derogations import cloturer_derogations_sur_bpe
+from apps.etudes.services.notifications import (
+    notifier_nouveau_depot_etude,
+    notifier_validation_bpe,
+)
 from apps.etudes.services.visas import (
     _desepingler_bpe_existant,
     cloturer_elements_etude,
     deposer_justificatif_ged,
     epingler_plan_bpe_ged,
+    rouvrir_elements_etude,
 )
 from apps.ged.models import Document
 from apps.ged.services.documents import ajouter_version, deposer_document
@@ -101,6 +108,32 @@ def _valider_elements_etude(projet: Projet, elements_ids) -> list[Element]:
     return elements
 
 
+def _valider_elements_travaux_verrouilles(projet: Projet, elements_ids) -> list[Element]:
+    ids_uniques = [str(eid) for eid in dict.fromkeys(elements_ids or []) if eid]
+    if not ids_uniques:
+        return []
+    elements = list(Element.objects.filter(pk__in=ids_uniques, projet=projet, est_actif=True))
+    if len(elements) != len(ids_uniques):
+        raise ValidationError(
+            {
+                "elements_travaux_verrouilles_ids": _(
+                    "Un ou plusieurs éléments travaux ciblés n'appartiennent pas à ce projet."
+                )
+            }
+        )
+    non_travaux = [e.libelle for e in elements if e.nature != NatureElement.TRAVAUX]
+    if non_travaux:
+        raise ValidationError(
+            {
+                "elements_travaux_verrouilles_ids": _(
+                    "Seuls les lots ou tâches de nature « Travaux » peuvent être verrouillés "
+                    f"explicitement (éléments d'étude refusés : {', '.join(non_travaux)})."
+                )
+            }
+        )
+    return elements
+
+
 def _valider_tiers_bet(tiers_bet_id) -> Tiers | None:
     if not tiers_bet_id:
         return None
@@ -119,12 +152,14 @@ def creer_dossier_etude(
     titre: str,
     reference: str = "",
     elements_ids=(),
+    elements_travaux_verrouilles_ids=(),
     portee_verrou: str = PorteeVerrouEtude.CIBLEE,
     fournie_par_moa: bool = False,
     justificatif_moa_fichier=None,
     justificatif_moa_document_id=None,
     tiers_bet_id=None,
     cout_prestataire_centimes: int | None = None,
+    delai_instruction_jours: int = DELAI_INSTRUCTION_DEFAUT_JOURS,
     fichier=None,
     commentaire_depot: str = "",
     date_validation_moa: date | None = None,
@@ -136,12 +171,30 @@ def creer_dossier_etude(
     Projet.objects.select_for_update().get(pk=projet.pk)
 
     elements = _valider_elements_etude(projet, elements_ids)
+    elements_travaux = _valider_elements_travaux_verrouilles(
+        projet, elements_travaux_verrouilles_ids
+    )
     tiers_bet = _valider_tiers_bet(tiers_bet_id)
+    delai_propre = max(1, min(365, int(delai_instruction_jours or DELAI_INSTRUCTION_DEFAUT_JOURS)))
 
     ref_finale = (reference or "").strip() or generer_reference_etude(projet)
 
     doc_justif_moa = None
     if fournie_par_moa:
+        if (
+            projet.nature_projet == NatureProjet.PUBLIC
+            and justificatif_moa_fichier is None
+            and not justificatif_moa_document_id
+            and fichier is None
+        ):
+            raise ValidationError(
+                {
+                    "justificatif_moa": _(
+                        "Sur un marché public, une pièce justificative MOA est obligatoire "
+                        "pour marquer une étude comme « Fournie par le MOA »."
+                    )
+                }
+            )
         if justificatif_moa_fichier is not None:
             doc_justif_moa = deposer_justificatif_ged(
                 projet=projet,
@@ -163,19 +216,6 @@ def creer_dossier_etude(
                         )
                     }
                 )
-        if (
-            projet.nature_projet == NatureProjet.PUBLIC
-            and doc_justif_moa is None
-            and fichier is None
-        ):
-            raise ValidationError(
-                {
-                    "justificatif_moa": _(
-                        "Sur un marché public, une pièce justificative MOA est obligatoire "
-                        "pour marquer une étude comme « Fournie par le MOA »."
-                    )
-                }
-            )
 
     dossier = DossierEtude(
         projet=projet,
@@ -186,6 +226,7 @@ def creer_dossier_etude(
         justificatif_moa_document=doc_justif_moa,
         tiers_bet=tiers_bet,
         cout_prestataire_centimes=cout_prestataire_centimes,
+        delai_instruction_jours=delai_propre,
         numero_version_courante=0,
         etape_courante=EtapeEtude.DEPOT_BET,
         statut=StatutDossierEtude.BROUILLON,
@@ -204,7 +245,10 @@ def creer_dossier_etude(
 
     if elements:
         dossier.elements.set(elements)
+    if elements_travaux:
+        dossier.elements_travaux_verrouilles.set(elements_travaux)
 
+    maintenant = timezone.now()
     if fichier is not None:
         doc_courant, _ver = deposer_document(
             projet=projet,
@@ -221,13 +265,14 @@ def creer_dossier_etude(
         doc_courant.save(update_fields=["est_automatique", "modifie_le"])
         dossier.document_courant = doc_courant
         dossier.numero_version_courante = 1
-        dossier.depose_le = timezone.now()
+        dossier.depose_le = maintenant
 
     if fournie_par_moa:
         date_val = date_validation_moa or timezone.localdate()
         dossier.statut = StatutDossierEtude.FOURNIE_MOA
         dossier.etape_courante = EtapeEtude.VALIDEE
         dossier.date_validation_finale = date_val
+        dossier.etape_entree_le = None
         if dossier.numero_version_courante == 0:
             dossier.numero_version_courante = 1
         dossier.save(
@@ -238,14 +283,18 @@ def creer_dossier_etude(
                 "statut",
                 "etape_courante",
                 "date_validation_finale",
+                "etape_entree_le",
                 "modifie_le",
             ]
         )
         epingler_plan_bpe_ged(dossier, auteur=auteur, request=request)
         cloturer_elements_etude(dossier, date_cloture=date_val)
+        cloturer_derogations_sur_bpe(dossier, auteur=auteur)
+        notifier_validation_bpe(dossier, auteur=auteur)
     elif fichier is not None:
         dossier.statut = StatutDossierEtude.EN_COURS_VISAS
         dossier.etape_courante = EtapeEtude.NORMALISATION
+        dossier.etape_entree_le = maintenant
         dossier.save(
             update_fields=[
                 "document_courant",
@@ -253,9 +302,11 @@ def creer_dossier_etude(
                 "depose_le",
                 "statut",
                 "etape_courante",
+                "etape_entree_le",
                 "modifie_le",
             ]
         )
+        notifier_nouveau_depot_etude(dossier, auteur=auteur, est_revision=False)
 
     _tracer(
         ActionAudit.CREATION,
@@ -266,6 +317,7 @@ def creer_dossier_etude(
             "statut": dossier.statut,
             "portee_verrou": dossier.portee_verrou,
             "fournie_par_moa": dossier.fournie_par_moa,
+            "delai_instruction_jours": dossier.delai_instruction_jours,
         },
     )
     return dossier
@@ -281,6 +333,7 @@ def modifier_dossier_etude(
 ) -> DossierEtude:
     """Met à jour les métadonnées d'un dossier d'étude (séparation Travaux/Études garantie)."""
     verifier_statut_projet_pour_ecriture(dossier.projet)
+    dossier = DossierEtude.objects.select_for_update().select_related("projet").get(pk=dossier.pk)
     champs = ["modifie_le"]
 
     if "titre" in donnees:
@@ -295,13 +348,25 @@ def modifier_dossier_etude(
     if "cout_prestataire_centimes" in donnees and montants_visibles:
         dossier.cout_prestataire_centimes = donnees["cout_prestataire_centimes"]
         champs.append("cout_prestataire_centimes")
+    if "delai_instruction_jours" in donnees and donnees["delai_instruction_jours"] is not None:
+        nouveau_delai = max(1, min(365, int(donnees["delai_instruction_jours"])))
+        if nouveau_delai != dossier.delai_instruction_jours:
+            dossier.delai_instruction_jours = nouveau_delai
+            dossier.alerte_delai_envoyee_le = None
+            champs.extend(["delai_instruction_jours", "alerte_delai_envoyee_le"])
 
     if len(champs) > 1:
-        dossier.save(update_fields=champs)
+        dossier.save(update_fields=list(dict.fromkeys(champs)))
 
     if "elements_ids" in donnees:
         elements = _valider_elements_etude(dossier.projet, donnees["elements_ids"])
         dossier.elements.set(elements)
+
+    if "elements_travaux_verrouilles_ids" in donnees:
+        elements_travaux = _valider_elements_travaux_verrouilles(
+            dossier.projet, donnees["elements_travaux_verrouilles_ids"]
+        )
+        dossier.elements_travaux_verrouilles.set(elements_travaux)
 
     _tracer(
         ActionAudit.MODIFICATION,
@@ -314,8 +379,18 @@ def modifier_dossier_etude(
 
 @transaction.atomic
 def supprimer_dossier_etude(dossier: DossierEtude, *, auteur=None) -> None:
-    """Suppression logique d'un dossier d'étude (projet modifiable uniquement)."""
+    """Suppression logique d'un dossier d'étude (désépingle BPE et clôt dérogations actives)."""
     verifier_statut_projet_pour_ecriture(dossier.projet)
+    dossier = DossierEtude.objects.select_for_update().select_related("projet").get(pk=dossier.pk)
+    _desepingler_bpe_existant(dossier)
+    maintenant = timezone.now()
+    dossier.derogations.filter(est_active=True).update(
+        est_active=False,
+        cloturee_le=maintenant,
+        cloturee_par=auteur,
+        motif_cloture="Clôturée suite à la suppression du dossier d'étude.",
+        modifie_le=maintenant,
+    )
     dossier.delete(utilisateur=auteur)
     _tracer(ActionAudit.SUPPRESSION, dossier, auteur, {"titre": dossier.titre})
 
@@ -329,7 +404,7 @@ def deposer_version_etude(
     auteur=None,
     request=None,
 ) -> DossierEtude:
-    """Dépose une nouvelle révision (.pdf/.dwg) et remet les visas à zéro (historique conservé)."""
+    """Dépose une nouvelle révision (.pdf/.dwg), remet les visas à zéro et rouvre si post-BPE."""
     verifier_statut_projet_pour_ecriture(dossier.projet)
     dossier = DossierEtude.objects.select_for_update().select_related("projet").get(pk=dossier.pk)
 
@@ -338,6 +413,7 @@ def deposer_version_etude(
             _("Une étude fournie directement par le MOA ne suit pas le dépôt de versions interne.")
         )
 
+    etait_validee_bpe = dossier.statut == StatutDossierEtude.VALIDEE_BPE
     nouveau_numero = dossier.numero_version_courante + 1
     commentaire_final = (commentaire or "").strip() or f"Révision v{nouveau_numero}"
 
@@ -371,8 +447,11 @@ def deposer_version_etude(
         # L'ancienne version BPE n'est plus la référence tant que la nouvelle n'est pas validée.
         _desepingler_bpe_existant(dossier)
 
+    maintenant = timezone.now()
     dossier.numero_version_courante = nouveau_numero
-    dossier.depose_le = timezone.now()
+    dossier.depose_le = maintenant
+    dossier.etape_entree_le = maintenant
+    dossier.alerte_delai_envoyee_le = None
     dossier.etape_courante = EtapeEtude.NORMALISATION
     dossier.statut = StatutDossierEtude.EN_COURS_VISAS
     dossier.date_validation_finale = None
@@ -381,11 +460,22 @@ def deposer_version_etude(
             "document_courant",
             "numero_version_courante",
             "depose_le",
+            "etape_entree_le",
+            "alerte_delai_envoyee_le",
             "etape_courante",
             "statut",
             "date_validation_finale",
             "modifie_le",
         ]
+    )
+
+    if etait_validee_bpe:
+        rouvrir_elements_etude(dossier, auteur=auteur)
+
+    notifier_nouveau_depot_etude(
+        dossier,
+        auteur=auteur,
+        est_revision=nouveau_numero > 1,
     )
 
     _tracer(
@@ -396,6 +486,7 @@ def deposer_version_etude(
             "evenement": "nouvelle_version",
             "numero_version": nouveau_numero,
             "commentaire": commentaire_final,
+            "post_bpe_reouverture": etait_validee_bpe,
         },
     )
     return dossier

@@ -3,8 +3,11 @@
 from django.urls import path
 
 from apps.etudes.views import (
+    DossierEtudeDerogationRevoquerView,
     DossierEtudeDerogationView,
     DossierEtudeDetailView,
+    DossierEtudeFichierView,
+    DossierEtudeLeverReservesView,
     DossierEtudeVersionView,
     DossierEtudeVisaView,
     ProjetDossiersEtudesView,
@@ -40,8 +43,23 @@ urlpatterns = [
         name="projet-etude-visas",
     ),
     path(
+        "projets/<uuid:projet_id>/etudes/<uuid:pk>/lever-reserves/",
+        DossierEtudeLeverReservesView.as_view(),
+        name="projet-etude-lever-reserves",
+    ),
+    path(
         "projets/<uuid:projet_id>/etudes/<uuid:pk>/deroger/",
         DossierEtudeDerogationView.as_view(),
         name="projet-etude-deroger",
+    ),
+    path(
+        "projets/<uuid:projet_id>/etudes/<uuid:pk>/derogations/<uuid:derogation_id>/revoquer/",
+        DossierEtudeDerogationRevoquerView.as_view(),
+        name="projet-etude-derogation-revoquer",
+    ),
+    path(
+        "projets/<uuid:projet_id>/etudes/<uuid:pk>/fichiers/<uuid:document_id>/",
+        DossierEtudeFichierView.as_view(),
+        name="projet-etude-fichier",
     ),
 ]

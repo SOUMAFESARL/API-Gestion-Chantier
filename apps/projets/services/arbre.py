@@ -28,7 +28,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
 from apps.catalogue.models.referentiel import cle_comparaison
-from apps.core.enums import ActionAudit, ModeExecution
+from apps.core.enums import ActionAudit, ModeExecution, NatureElement
 from apps.core.exceptions import ErreurConflit, ErreurMetier
 from apps.projets.models import Element, MiseAJourInline, ModeMesure, NiveauProjet
 from apps.projets.selectors.arbre import charger_arbre, objectif_atteint
@@ -206,7 +206,7 @@ def _recalculer(projet) -> None:
 
 
 def _transferer_liens(ancienne_feuille, auteur) -> None:
-    """Une feuille liée devient un parent : ses nouvelles feuilles reprennent ses liens et équipes."""
+    """Une feuille liée devient parent : ses nouvelles feuilles reprennent liens et équipes."""
     from apps.projets.services.dependances import transferer_liens_aux_feuilles
     from apps.projets.services.equipes import transferer_affectations_equipes_aux_feuilles
 
@@ -273,6 +273,29 @@ def ajouter_element(
     for champ_texte in ("code", "unite", "mode_execution", "type_bordereau"):
         if champ_texte in champs and champs[champ_texte] is None:
             champs[champ_texte] = ""
+    nature_demandee = champs.pop("nature", None)
+    if parent is not None and parent.nature == NatureElement.ETUDE:
+        if nature_demandee is not None and nature_demandee != NatureElement.ETUDE:
+            raise ErreurMetier(
+                f"Impossible de créer une tâche « Travaux » sous le parent « {parent.libelle} » "
+                "classé en Étude : tout sous-élément hérite de la nature Étude."
+            )
+        nature_finale = NatureElement.ETUDE
+    elif nature_demandee is not None:
+        nature_finale = nature_demandee
+    else:
+        nature_finale = parent.nature if parent is not None else NatureElement.TRAVAUX
+    champs["nature"] = nature_finale
+
+    suivre_demande = champs.pop("suivre_au_journal", None)
+    if nature_finale == NatureElement.ETUDE:
+        champs["suivre_au_journal"] = False
+    elif suivre_demande is not None:
+        champs["suivre_au_journal"] = bool(suivre_demande)
+    else:
+        champs["suivre_au_journal"] = (
+            bool(parent.suivre_au_journal) if parent is not None else True
+        )
     parent_etait_feuille = parent is not None and arbre.est_feuille(parent)
     _devenir_parent(parent)
     try:
@@ -372,6 +395,24 @@ def modifier_element(
     if "mode_execution" in donnees:
         _verifier_mode_modifiable(arbre, element, donnees["mode_execution"] or "")
 
+    changement_nature = False
+    nouvelle_nature = None
+    ids_descendants_nature: list = []
+    if "nature" in donnees and donnees["nature"] and donnees["nature"] != element.nature:
+        nouvelle_nature = donnees["nature"]
+        _verifier_changement_nature(arbre, element, nouvelle_nature)
+        changement_nature = True
+        ids_descendants_nature = [d.pk for d in arbre.descendants(element)]
+
+    nature_effective = nouvelle_nature or element.nature
+    if (
+        nature_effective == NatureElement.ETUDE
+        and donnees.get("suivre_au_journal") is True
+    ):
+        raise ErreurMetier(
+            "Une tâche classée en Étude ne peut pas être suivie dans le journal de chantier."
+        )
+
     for nom in (
         *CHAMPS_MESURE,
         *CHAMPS_MONTANTS,
@@ -390,6 +431,14 @@ def modifier_element(
             avant[nom] = _serialisable(getattr(element, nom))
             setattr(element, nom, valeur)
             champs.append(nom)
+    if changement_nature:
+        suivre_cible = nouvelle_nature != NatureElement.ETUDE
+        if (
+            nouvelle_nature == NatureElement.ETUDE or "suivre_au_journal" not in donnees
+        ) and element.suivre_au_journal != suivre_cible:
+            avant.setdefault("suivre_au_journal", bool(element.suivre_au_journal))
+            element.suivre_au_journal = suivre_cible
+            champs.append("suivre_au_journal")
     if "titulaire_id" in donnees and donnees["titulaire_id"] != element.titulaire_id:
         avant["titulaire_id"] = _serialisable(element.titulaire_id)
         element.titulaire_id = donnees["titulaire_id"]
@@ -398,18 +447,119 @@ def modifier_element(
     if len(champs) == 1:
         return element
     element.save(update_fields=list(dict.fromkeys(champs)))
-    if motif or commence or tracer_toujours:
+    if changement_nature and ids_descendants_nature:
+        Element.objects.filter(pk__in=ids_descendants_nature).update(
+            nature=nouvelle_nature,
+            suivre_au_journal=(nouvelle_nature != NatureElement.ETUDE),
+            modifie_le=timezone.now(),
+        )
+    if motif or commence or tracer_toujours or changement_nature:
+        apres_trace = {k: _serialisable(getattr(element, k)) for k in avant}
+        if changement_nature:
+            apres_trace["descendants_nature_propagues"] = len(ids_descendants_nature)
         _tracer(
             element,
             auteur,
-            evenement,
+            "CHANGEMENT_NATURE" if changement_nature and evenement == "MODIFICATION" else evenement,
             avant=avant,
-            apres={k: _serialisable(getattr(element, k)) for k in avant},
+            apres=apres_trace,
             motif=motif,
         )
     if recalculer:
         _recalculer(element.projet)
     return element
+
+
+def _journal_a_saisies_elements(journal, ids_str: set[str]) -> bool:
+    """Vrai si la saisie terrain du journal porte effectivement sur un des éléments donnés."""
+    saisie = journal.saisie if isinstance(journal.saisie, dict) else {}
+    for section in ("activites", "production"):
+        lignes = saisie.get(section) or []
+        if not isinstance(lignes, list):
+            continue
+        for ligne in lignes:
+            if not isinstance(ligne, dict):
+                continue
+            cible = ligne.get("activite_id") or ligne.get("element_id")
+            if cible and str(cible) in ids_str:
+                return True
+    return False
+
+
+def _verifier_changement_nature(arbre, element: Element, nouvelle_nature: str) -> None:
+    """Garde-fous métier avant bascule Travaux ↔ Étude (en cascade sur toute la branche)."""
+    branche = [element, *arbre.descendants(element)]
+    ids = [c.pk for c in branche]
+    ids_str = {str(pk) for pk in ids}
+
+    if nouvelle_nature == NatureElement.ETUDE:
+        from apps.chantier.models import JournalChantier
+        from apps.projets.models import AffectationEquipeElement
+
+        journaux = (
+            JournalChantier.objects.filter(
+                rapport__projet=element.projet,
+                rapport__supprime_le__isnull=True,
+            )
+            .only("saisie")
+        )
+        if any(_journal_a_saisies_elements(j, ids_str) for j in journaux):
+            raise ErreurConflit(
+                f"Impossible de basculer « {element.libelle} » en Étude : cet élément ou "
+                "l'un de ses sous-éléments possède déjà des saisies terrain dans le journal "
+                "de chantier."
+            )
+        if AffectationEquipeElement.objects.filter(element_id__in=ids).exists():
+            raise ErreurConflit(
+                f"Impossible de basculer « {element.libelle} » en Étude : une équipe ouvrière "
+                "est affectée à cet élément ou à l'un de ses sous-éléments. Retirez d'abord "
+                "l'affectation d'équipe."
+            )
+        from apps.etudes.models import DossierEtude
+
+        dossiers_verrouillants = list(
+            DossierEtude.objects.filter(
+                projet=element.projet,
+                elements_travaux_verrouilles__id__in=ids,
+                supprime_le__isnull=True,
+            )
+            .distinct()
+            .values_list("reference", flat=True)
+        )
+        if dossiers_verrouillants:
+            refs = ", ".join(sorted(dossiers_verrouillants))
+            raise ErreurConflit(
+                f"Impossible de basculer « {element.libelle} » en Étude : cette branche est "
+                f"ciblée dans le verrou travaux des dossiers d'études ({refs}). Modifiez d'abord "
+                "le ciblage de ces dossiers."
+            )
+        return
+
+    if nouvelle_nature == NatureElement.TRAVAUX:
+        parent = arbre.par_id.get(element.parent_id)
+        if parent is not None and parent.nature == NatureElement.ETUDE:
+            raise ErreurMetier(
+                f"Impossible de repasser « {element.libelle} » en Travaux tant que son parent "
+                f"« {parent.libelle} » est classé en Étude : basculez d'abord le parent."
+            )
+        from apps.etudes.models import DossierEtude
+
+        dossiers_lies = list(
+            DossierEtude.objects.filter(
+                projet=element.projet,
+                elements__id__in=ids,
+                supprime_le__isnull=True,
+            )
+            .distinct()
+            .values_list("reference", flat=True)
+        )
+        if dossiers_lies:
+            refs = ", ".join(sorted(dossiers_lies))
+            raise ErreurConflit(
+                f"Impossible de repasser « {element.libelle} » en Travaux : cette branche est "
+                f"reliée aux dossiers d'études actifs suivants ({refs}). Détachez d'abord ces "
+                "dossiers."
+            )
 
 
 def _verifier_mode_modifiable(arbre, element: Element, nouveau: str) -> None:
@@ -490,6 +640,14 @@ def _verifier_destination(arbre, element, nouveau_parent, geste: str = "déplace
 
 def _verifier_deplacement(arbre, element, nouveau_parent) -> None:
     _verifier_destination(arbre, element, nouveau_parent)
+    if nouveau_parent is not None and nouveau_parent.nature == NatureElement.ETUDE:
+        branche = [element, *arbre.descendants(element)]
+        if any(c.nature != NatureElement.ETUDE for c in branche):
+            raise ErreurMetier(
+                f"Impossible de déplacer « {element.libelle} » (Travaux) sous le parent "
+                f"« {nouveau_parent.libelle} » classé en Étude : basculez d'abord cette branche "
+                "en Étude."
+            )
     _verifier_nom_libre(arbre.projet, nouveau_parent, element.libelle, exclure=element)
 
 
@@ -688,6 +846,9 @@ def deplacer_element(
 #: le titulaire. Ni mesures, ni dates, ni baselines, ni affectations, ni équipes.
 CHAMPS_COPIES = (
     "niveau_id",
+    "nature",
+    "poids_nul",
+    "suivre_au_journal",
     "mode_mesure",
     "unite",
     "quantite_prevue",
@@ -753,13 +914,17 @@ def dupliquer_branche(
 
     def copier(source, parent, intitule, ordre):
         nonlocal compte
+        valeurs = {champ: getattr(source, champ) for champ in CHAMPS_COPIES}
+        if parent is not None and parent.nature == NatureElement.ETUDE:
+            valeurs["nature"] = NatureElement.ETUDE
+            valeurs["suivre_au_journal"] = False
         copie = Element.objects.create(
             projet=source.projet,
             parent=parent,
             libelle=intitule,
             ordre=ordre,
             cree_par=auteur,
-            **{champ: getattr(source, champ) for champ in CHAMPS_COPIES},
+            **valeurs,
         )
         compte += 1
         for rang, enfant in enumerate(arbre.enfants_actifs(source), start=1):
@@ -854,6 +1019,8 @@ def detailler_feuille(
             niveau=niveau,
             libelle=LIBELLE_REALISE_AVANT_DETAIL,
             ordre=1,
+            nature=feuille.nature,
+            suivre_au_journal=feuille.suivre_au_journal,
             mode_mesure=feuille.mode_mesure,
             unite=feuille.unite,
             quantite_prevue=feuille.quantite_realisee
@@ -881,6 +1048,16 @@ def detailler_feuille(
     feuille.save()
     for rang, (donnees, nom) in enumerate(zip(enfants, noms, strict=True), start=len(crees) + 1):
         champs = {k: v for k, v in donnees.items() if k in CHAMPS_MESURE | {"montant", "code"}}
+        nature_enfant = (
+            NatureElement.ETUDE
+            if feuille.nature == NatureElement.ETUDE
+            else donnees.get("nature") or feuille.nature
+        )
+        suivre_enfant = (
+            False
+            if nature_enfant == NatureElement.ETUDE
+            else donnees.get("suivre_au_journal", feuille.suivre_au_journal)
+        )
         crees.append(
             Element.objects.create(
                 projet=feuille.projet,
@@ -888,6 +1065,8 @@ def detailler_feuille(
                 niveau=niveau,
                 libelle=nom,
                 ordre=rang,
+                nature=nature_enfant,
+                suivre_au_journal=suivre_enfant,
                 date_debut_prevue=donnees.get("date_debut_prevue") or feuille.date_debut_prevue,
                 date_fin_prevue=donnees.get("date_fin_prevue") or feuille.date_fin_prevue,
                 cree_par=auteur,
@@ -1355,6 +1534,9 @@ def mesurer_feuille(
     feuille = arbre.par_id[feuille.pk]
     if not arbre.est_feuille(feuille):
         raise ErreurMetier("La mesure se saisit sur les tâches du bas (les feuilles).")
+    from apps.etudes.services.verrou import verifier_verrou_travaux_pour_element
+
+    verifier_verrou_travaux_pour_element(feuille)
     if not (commentaire or "").strip():
         raise ValidationError({"commentaire": "Un commentaire explique la mise à jour."})
     avant_q = feuille.quantite_realisee or Decimal("0")
@@ -1420,8 +1602,12 @@ def cloturer_si_objectif_atteint(feuille: Element, *, jour=None) -> bool:
 def cloturer_feuille(feuille: Element, *, auteur=None) -> Element:
     """Clôturer ne se fait que sur une feuille, et la met à 100 %. Pas de clôture en cascade."""
     arbre = charger_arbre(feuille.projet)
-    if not arbre.est_feuille(arbre.par_id[feuille.pk]):
+    feuille = arbre.par_id[feuille.pk]
+    if not arbre.est_feuille(feuille):
         raise ErreurMetier("Seule une tâche du bas (une feuille) se clôture.")
+    from apps.etudes.services.verrou import verifier_verrou_travaux_pour_element
+
+    verifier_verrou_travaux_pour_element(feuille)
     feuille.cloture = True
     feuille.cloture_le = timezone.now()
     feuille.date_fin_reelle = feuille.date_fin_reelle or timezone.localdate()

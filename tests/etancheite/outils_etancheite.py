@@ -72,6 +72,8 @@ CIBLES: dict[tuple[str, str], str] = {
     ("versions", "version_id"): "ged.VersionDocument",
     ("partages", "partage_id"): "ged.PartageDocument",
     ("etudes", "pk"): "etudes.DossierEtude",
+    ("derogations", "derogation_id"): "etudes.DerogationEtude",
+    ("fichiers", "document_id"): "ged.Document",
     ("appareils", "pk"): "accounts.Appareil",
 }
 

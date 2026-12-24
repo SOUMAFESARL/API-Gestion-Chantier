@@ -608,6 +608,15 @@ class TypeEvenementNotification(models.TextChoices):
     STOCK_ALERTE_SEUIL = "STOCK_ALERTE_SEUIL", "Alerte stock sous seuil critique"
     INVENTAIRE_VALIDE = "INVENTAIRE_VALIDE", "Session d'inventaire validée"
 
+    # A2 Études & Visas
+    ETUDE_DEPOSEE = "ETUDE_DEPOSEE", "Dossier d'étude déposé ou révisé"
+    ETUDE_ETAPE_MOE = "ETUDE_ETAPE_MOE", "Dossier d'étude transmis à la Maîtrise d'œuvre"
+    ETUDE_RESERVES_VAO = "ETUDE_RESERVES_VAO", "Réserves VAO à lever sur un dossier d'étude"
+    ETUDE_REFUSEE = "ETUDE_REFUSEE", "Dossier d'étude refusé / à reprendre"
+    ETUDE_VALIDEE_BPE = "ETUDE_VALIDEE_BPE", "Dossier d'étude validé Bon pour exécution (BPE)"
+    ETUDE_DEROGATION = "ETUDE_DEROGATION", "Dérogation travaux enregistrée ou révoquée"
+    ETUDE_DELAI_DEPASSE = "ETUDE_DELAI_DEPASSE", "Délai d'instruction d'étude dépassé"
+
     # Générique
     AUTRE = "AUTRE", "Autre notification"
 
@@ -784,14 +793,16 @@ class StatutDossierEtude(models.TextChoices):
 
     BROUILLON = "BROUILLON", "Brouillon (en attente de dépôt)"
     EN_COURS_VISAS = "EN_COURS_VISAS", "En cours de visas"
+    RESERVES_A_LEVER = "RESERVES_A_LEVER", "Réserves à lever (VAO)"
     A_REPRENDRE = "A_REPRENDRE", "À reprendre (refusé)"
     VALIDEE_BPE = "VALIDEE_BPE", "Validée (Bon Pour Exécution)"
     FOURNIE_MOA = "FOURNIE_MOA", "Fournie et validée par le MOA"
 
 
 class AvisVisaEtude(models.TextChoices):
-    """Les trois avis BTP standard à chaque étape de visa."""
+    """Les avis BTP standard à chaque étape de visa et la confirmation de levée des réserves."""
 
     VSO = "VSO", "Validé sans observation (VSO)"
     VAO = "VAO", "Validé avec observations (VAO)"
     REFUSE = "REFUSE", "Refusé / À reprendre"
+    LEVEE_RESERVES = "LEVEE_RESERVES", "Levée des réserves confirmée"

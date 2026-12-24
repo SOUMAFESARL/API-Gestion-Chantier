@@ -26,6 +26,7 @@ def completer(slug: str) -> None:
     with contexte_entreprise(entreprise):
         _projets(slug)
         _ged(slug)
+        _etudes(slug)
         _stock_et_tiers(slug)
 
 
@@ -112,6 +113,51 @@ def _ged(slug: str) -> None:
         )
     if not PartageDocument.objects.filter(document=doc).exists():
         creer_partage_document(document=doc, utilisateur=fondateur, destinataire=MARQUE)
+
+
+def _etudes(slug: str) -> None:
+    """Crée un dossier d'étude et une dérogation liés au document GED témoin pour les routes A2."""
+    from apps.accounts.models import Utilisateur
+    from apps.core.enums import EtapeEtude, PorteeVerrouEtude, StatutDossierEtude
+    from apps.etudes.models import DerogationEtude, DossierEtude
+    from apps.ged.models import Document
+    from apps.projets.models import Projet
+
+    projet = Projet.objects.get(reference="TEST-2026-002")
+    fondateur = Utilisateur.objects.filter(is_owner=True).first()
+    doc = Document.objects.filter(projet=projet, nom=f"Document {MARQUE}").first()
+    if doc is None or fondateur is None:
+        return
+
+    ref = f"ETU-{MARQUE}"
+    dossier = DossierEtude.objects.filter(projet=projet, reference=ref).first()
+    if dossier is None:
+        dossier = DossierEtude.objects.create(
+            projet=projet,
+            reference=ref,
+            titre=f"Dossier d'étude {MARQUE} ({slug})",
+            portee_verrou=PorteeVerrouEtude.CIBLEE,
+            document_courant=doc,
+            numero_version_courante=1,
+            depose_le=timezone.now(),
+            etape_entree_le=timezone.now(),
+            etape_courante=EtapeEtude.NORMALISATION,
+            statut=StatutDossierEtude.EN_COURS_VISAS,
+            cree_par=fondateur,
+        )
+
+    if not DerogationEtude.objects.filter(dossier=dossier).exists():
+        DerogationEtude.objects.create(
+            dossier=dossier,
+            motif=f"Dérogation témoin suite d'étanchéité pour {slug} (au moins 30 caractères).",
+            accord_moa_document=doc,
+            accorde_par=fondateur,
+            est_active=False,
+            est_revoquee=True,
+            cloturee_le=timezone.now(),
+            cloturee_par=fondateur,
+            motif_cloture="Clôture témoin étanchéité",
+        )
 
 
 def _stock_et_tiers(slug: str) -> None:

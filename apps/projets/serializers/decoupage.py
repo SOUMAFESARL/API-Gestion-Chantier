@@ -171,10 +171,10 @@ class ElementCreationSerializer(serializers.Serializer):
     libelle = serializers.CharField(max_length=200)
     code = serializers.CharField(max_length=30, required=False, allow_blank=True, default="")
     nature = serializers.ChoiceField(
-        choices=NatureElement.choices, required=False, default=NatureElement.TRAVAUX
+        choices=NatureElement.choices, required=False, allow_null=True
     )
     poids_nul = serializers.BooleanField(required=False, default=False)
-    suivre_au_journal = serializers.BooleanField(required=False, default=True)
+    suivre_au_journal = serializers.BooleanField(required=False, allow_null=True)
     mode_mesure = serializers.ChoiceField(choices=ModeMesure.choices, required=False)
     unite = serializers.ChoiceField(
         choices=UniteMesure.choices, required=False, allow_blank=True, allow_null=True

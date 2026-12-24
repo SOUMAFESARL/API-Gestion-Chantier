@@ -255,10 +255,26 @@ def evaluer_f3_nuit_toutes_entreprises() -> dict:
                             exc_info=True,
                         )
 
+                # 4. Détection des dépassements de délai d'instruction sur les dossiers d'études
+                nb_retards_etudes = 0
+                try:
+                    from apps.etudes.services.delais import detecter_et_notifier_retards_instruction
+
+                    nb_retards_etudes = detecter_et_notifier_retards_instruction()
+                except Exception as err:
+                    logger.error(
+                        "Erreur lors de la détection des retards d'instruction études "
+                        "(entreprise %s) : %s",
+                        ent.slug,
+                        err,
+                        exc_info=True,
+                    )
+
                 rapport_global[ent.slug] = {
                     "rapports_rattrapes": nb_rattrapes,
                     "projets_indices_recalcules": nb_indices,
                     "projets_modifies": nb_projets_modifies,
+                    "etudes_retards_notifies": nb_retards_etudes,
                 }
                 logger.info(
                     "Évaluation F3 nuit réussie pour l'entreprise '%s' : %s",

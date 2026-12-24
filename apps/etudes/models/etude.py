@@ -36,6 +36,12 @@ class DossierEtude(ModeleEntreprise):
         related_name="dossiers_etudes",
         verbose_name=_("tâches d'étude associées"),
     )
+    elements_travaux_verrouilles = models.ManyToManyField(
+        "projets.Element",
+        blank=True,
+        related_name="dossiers_etudes_verrouillants",
+        verbose_name=_("éléments travaux verrouillés explicitement"),
+    )
     portee_verrou = models.CharField(
         _("portée du verrou travaux"),
         max_length=15,
@@ -80,6 +86,20 @@ class DossierEtude(ModeleEntreprise):
         default=1,
     )
     depose_le = models.DateTimeField(_("déposé le"), null=True, blank=True)
+    delai_instruction_jours = models.PositiveSmallIntegerField(
+        _("délai cible d'instruction (jours ouvrés)"),
+        default=10,
+    )
+    etape_entree_le = models.DateTimeField(
+        _("entrée dans l'étape courante le"),
+        null=True,
+        blank=True,
+    )
+    alerte_delai_envoyee_le = models.DateTimeField(
+        _("dernière alerte de dépassement envoyée le"),
+        null=True,
+        blank=True,
+    )
     etape_courante = models.CharField(
         _("étape courante"),
         max_length=20,
@@ -213,6 +233,17 @@ class DerogationEtude(ModeleEntreprise):
     )
     accorde_le = models.DateTimeField(_("accordée le"), auto_now_add=True)
     est_active = models.BooleanField(_("est active"), default=True)
+    est_revoquee = models.BooleanField(_("révoquée par la Direction"), default=False)
+    cloturee_le = models.DateTimeField(_("clôturée ou révoquée le"), null=True, blank=True)
+    cloturee_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="derogations_etudes_cloturees",
+        verbose_name=_("clôturée ou révoquée par"),
+    )
+    motif_cloture = models.TextField(_("motif de clôture ou révocation"), blank=True, default="")
 
     class Meta:
         db_table = "etude_derogation"

@@ -111,7 +111,16 @@ def elements_travaux_couverts_par_dossier(
     etudes_liees = [e for e in dossier.elements.all() if e.supprime_le is None and e.est_actif]
     bloques_dependances: set[UUID] = set()
     if etudes_liees:
-        etude_ids = {e.pk for e in etudes_liees}
+        # Propagation parent -> descendants : un dossier lié à un parent Étude couvre aussi
+        # les dépendances posées sur ses sous-études.
+        etude_ids: set[UUID] = set()
+        for el in etudes_liees:
+            etude_ids.add(el.pk)
+            noeud = arbre.par_id.get(el.pk)
+            if noeud is not None and not arbre.est_feuille(noeud):
+                for desc in arbre.descendants(noeud):
+                    if desc.est_actif and desc.nature == NatureElement.ETUDE:
+                        etude_ids.add(desc.pk)
         if dependances_par_pred is None:
             deps = Dependance.objects.filter(
                 projet=dossier.projet,

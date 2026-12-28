@@ -82,9 +82,22 @@ def generer_reference_etude(projet: Projet) -> str:
     return f"ETU-{candidat:03d}"
 
 
-def _valider_elements_etude(projet: Projet, elements_ids) -> list[Element]:
+def _valider_elements_etude(
+    projet: Projet,
+    elements_ids,
+    *,
+    obligatoire: bool = True,
+) -> list[Element]:
     ids_uniques = [str(eid) for eid in dict.fromkeys(elements_ids or []) if eid]
     if not ids_uniques:
+        if obligatoire:
+            raise ValidationError(
+                {
+                    "elements_ids": _(
+                        "Sélectionnez au moins un groupe ou une tâche d'étude du découpage."
+                    )
+                }
+            )
         return []
     elements = list(Element.objects.filter(pk__in=ids_uniques, projet=projet, est_actif=True))
     if len(elements) != len(ids_uniques):
@@ -359,8 +372,13 @@ def modifier_dossier_etude(
         dossier.save(update_fields=list(dict.fromkeys(champs)))
 
     if "elements_ids" in donnees:
-        elements = _valider_elements_etude(dossier.projet, donnees["elements_ids"])
+        elements = _valider_elements_etude(dossier.projet, donnees["elements_ids"], obligatoire=True)
         dossier.elements.set(elements)
+        if dossier.statut in (StatutDossierEtude.VALIDEE_BPE, StatutDossierEtude.FOURNIE_MOA):
+            cloturer_elements_etude(
+                dossier,
+                date_cloture=dossier.date_validation_finale or timezone.localdate(),
+            )
 
     if "elements_travaux_verrouilles_ids" in donnees:
         elements_travaux = _valider_elements_travaux_verrouilles(

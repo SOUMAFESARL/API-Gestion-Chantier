@@ -493,22 +493,11 @@ def _verifier_changement_nature(arbre, element: Element, nouvelle_nature: str) -
     ids_str = {str(pk) for pk in ids}
 
     if nouvelle_nature == NatureElement.ETUDE:
-        from apps.chantier.models import JournalChantier
         from apps.projets.models import AffectationEquipeElement
 
-        journaux = (
-            JournalChantier.objects.filter(
-                rapport__projet=element.projet,
-                rapport__supprime_le__isnull=True,
-            )
-            .only("saisie")
-        )
-        if any(_journal_a_saisies_elements(j, ids_str) for j in journaux):
-            raise ErreurConflit(
-                f"Impossible de basculer « {element.libelle} » en Étude : cet élément ou "
-                "l'un de ses sous-éléments possède déjà des saisies terrain dans le journal "
-                "de chantier."
-            )
+        # La bascule d'un élément Travaux déjà avancé (y compris avec saisies journal)
+        # vers Étude est autorisée : son pourcentage actuel est conservé jusqu'à la
+        # clôture automatique à 100 % par son dossier de visa (avertissement côté UI).
         if AffectationEquipeElement.objects.filter(element_id__in=ids).exists():
             raise ErreurConflit(
                 f"Impossible de basculer « {element.libelle} » en Étude : une équipe ouvrière "

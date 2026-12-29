@@ -604,7 +604,8 @@ class ProjetPlanningPdfA3View(APIView):
             404: OpenApiResponse(description="Projet absent ou supprimé."),
             422: OpenApiResponse(
                 description=(
-                    "Période supérieure au plafond d'une page horizontale ou aucune tâche imprimable."
+                    "Période supérieure au plafond d'une page horizontale ou aucune tâche "
+                    "imprimable."
                 )
             ),
         },
@@ -690,18 +691,25 @@ class ProjetPlanningMsProjectExporterView(APIView):
 
 
 class ProjetCourbeView(APIView):
-    """`GET /api/v1/projets/{id}/courbe/?element=<id>` — la courbe en S (30/10/2026).
+    """`GET /api/v1/projets/{id}/courbe/?element=<id>` — la courbe en S des travaux (30/10/2026).
 
-    Le prévu (dates et montants), le réel (relevés de nuit et valeur du jour) et la fin estimée
-    au rythme des 4 dernières semaines, affichée seulement. Sans `element` : le projet entier.
+    Le prévu (dates et montants des travaux), le réel (relevés de nuit et valeur du jour) et la fin
+    estimée au rythme des 4 dernières semaines, affichée seulement. Sans `element` : l'ensemble des
+    travaux du projet. Les éléments d'études (`ETUDE`) sont exclus.
     """
 
     permission_classes = [IsAuthenticated, GardePermissionProjet.pour("projets.lire")]
 
     @extend_schema(
-        summary="Courbe en S d'un projet ou d'une case",
+        summary="Courbe en S travaux d'un projet ou d'une case travaux",
         tags=["projets"],
-        parameters=[OpenApiParameter("element", str, description="Une case ; vide : le projet.")],
+        parameters=[
+            OpenApiParameter(
+                "element",
+                str,
+                description="Une case travaux ; vide : tous les travaux du projet.",
+            )
+        ],
         responses=OpenApiTypes.OBJECT,
     )
     def get(self, request, pk):

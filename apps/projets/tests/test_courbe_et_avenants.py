@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from decimal import Decimal
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 
-from apps.core.enums import StatutProjet
+from apps.core.enums import NatureElement, StatutProjet
+from apps.core.exceptions import ErreurMetier
 from apps.core.purger_montants import purger_montants_recursif
-from apps.projets.models import Avenant, PointAvancement, Projet
+from apps.projets.models import Avenant, Element, NiveauProjet, PointAvancement, Projet
+from apps.projets.selectors.arbre import charger_arbre
 from apps.projets.services.avenants import (
     avenant_en_dict,
     enregistrer_avenant,
     prochain_numero_avenant,
 )
-from apps.projets.services.courbe import courbe
+from apps.projets.services.courbe import cases_pour_courbe, courbe, enregistrer_releve
 from apps.projets.services.informations_complementaires import (
     fusionner_informations_protegeant_montants,
 )
@@ -23,6 +26,7 @@ from apps.projets.services.informations_complementaires import (
 
 def _fichier_pdf(nom: str = "piece.pdf") -> SimpleUploadedFile:
     import io
+
     from pypdf import PdfWriter
 
     buf = io.BytesIO()
@@ -85,6 +89,190 @@ def test_courbe_avant_debut_taux_zero(entreprise_demo):
     assert resultat["taux_delai_previsionnel_pct"] == 0.0
     assert resultat["jours_depassement"] == 0
     assert resultat["jours_restants"] == 75
+
+
+@pytest.mark.django_db
+def test_courbe_et_releves_excluent_les_etudes(entreprise_demo):
+    utilisateur_dg = _creer_dg()
+    jour = date(2026, 4, 15)
+    projet = Projet.objects.create(
+        nom="Chantier Travaux et Études",
+        reference="PRJ-CRB-ETU-01",
+        statut=StatutProjet.EN_COURS,
+        date_debut_prevue=date(2026, 1, 1),
+        date_fin_prevue=date(2026, 12, 31),
+        chef_projet=utilisateur_dg,
+    )
+    niv_lot = NiveauProjet.objects.create(projet=projet, ordre=1, libelle="Lot")
+    niv_tache = NiveauProjet.objects.create(projet=projet, ordre=2, libelle="Tâche")
+
+    # 1) Branche pure TRAVAUX : 50 % sur 10M, du 1er mars au 30 juin.
+    lot_travaux = Element.objects.create(
+        projet=projet,
+        niveau=niv_lot,
+        libelle="Gros œuvre",
+        nature=NatureElement.TRAVAUX,
+        ordre=1,
+        cree_par=utilisateur_dg,
+    )
+    tache_travaux = Element.objects.create(
+        projet=projet,
+        parent=lot_travaux,
+        niveau=niv_tache,
+        libelle="Fondations",
+        nature=NatureElement.TRAVAUX,
+        mode_mesure="POURCENTAGE",
+        pourcentage_declare=Decimal("50.00"),
+        montant=10_000_000,
+        date_debut_prevue=date(2026, 3, 1),
+        date_fin_prevue=date(2026, 6, 30),
+        ordre=1,
+        cree_par=utilisateur_dg,
+    )
+
+    # 2) Branche pure ETUDE : 100 % sur 10M, bornes plus larges (janvier -> août).
+    lot_etudes = Element.objects.create(
+        projet=projet,
+        niveau=niv_lot,
+        libelle="Études d'exécution",
+        nature=NatureElement.ETUDE,
+        ordre=2,
+        cree_par=utilisateur_dg,
+    )
+    tache_etude = Element.objects.create(
+        projet=projet,
+        parent=lot_etudes,
+        niveau=niv_tache,
+        libelle="Plans béton armé",
+        nature=NatureElement.ETUDE,
+        mode_mesure="POURCENTAGE",
+        pourcentage_declare=Decimal("100.00"),
+        montant=10_000_000,
+        date_debut_prevue=date(2026, 1, 1),
+        date_fin_prevue=date(2026, 8, 31),
+        ordre=1,
+        cree_par=utilisateur_dg,
+    )
+
+    # 3) Parent TRAVAUX mixte : tâche TRAVAUX (50 %) + tâche ETUDE (100 %, bornes plus larges).
+    lot_mixte = Element.objects.create(
+        projet=projet,
+        niveau=niv_lot,
+        libelle="Charpente",
+        nature=NatureElement.TRAVAUX,
+        ordre=3,
+        cree_par=utilisateur_dg,
+    )
+    tache_mixte_travaux = Element.objects.create(
+        projet=projet,
+        parent=lot_mixte,
+        niveau=niv_tache,
+        libelle="Pose charpente",
+        nature=NatureElement.TRAVAUX,
+        mode_mesure="POURCENTAGE",
+        pourcentage_declare=Decimal("50.00"),
+        montant=10_000_000,
+        date_debut_prevue=date(2026, 3, 1),
+        date_fin_prevue=date(2026, 6, 30),
+        ordre=1,
+        cree_par=utilisateur_dg,
+    )
+    Element.objects.create(
+        projet=projet,
+        parent=lot_mixte,
+        niveau=niv_tache,
+        libelle="Note de calcul charpente",
+        nature=NatureElement.ETUDE,
+        mode_mesure="POURCENTAGE",
+        pourcentage_declare=Decimal("100.00"),
+        montant=10_000_000,
+        date_debut_prevue=date(2026, 1, 5),
+        date_fin_prevue=date(2026, 9, 15),
+        ordre=2,
+        cree_par=utilisateur_dg,
+    )
+
+    # 4) Parent TRAVAUX ne contenant que des tâches ETUDE : ne doit pas devenir une fausse feuille.
+    groupe_etudes_seules = Element.objects.create(
+        projet=projet,
+        niveau=niv_lot,
+        libelle="Phase préliminaire",
+        nature=NatureElement.TRAVAUX,
+        ordre=4,
+        cree_par=utilisateur_dg,
+    )
+    Element.objects.create(
+        projet=projet,
+        parent=groupe_etudes_seules,
+        niveau=niv_tache,
+        libelle="Étude géotechnique",
+        nature=NatureElement.ETUDE,
+        mode_mesure="POURCENTAGE",
+        pourcentage_declare=Decimal("100.00"),
+        montant=5_000_000,
+        date_debut_prevue=date(2026, 1, 2),
+        date_fin_prevue=date(2026, 2, 28),
+        ordre=1,
+        cree_par=utilisateur_dg,
+    )
+
+    # Courbe projet : 100 % travaux (50 %, bornes 1er mars -> 30 juin).
+    res_projet = courbe(projet, aujourdhui=jour)
+    assert res_projet["avancement_physique_pct"] == 50.0
+    assert res_projet["avancement_partiel"] is False
+    assert res_projet["debut"] == date(2026, 3, 1)
+    assert res_projet["fin_prevue"] == date(2026, 6, 30)
+
+    # Courbe d'un lot mixte : exclut sa sous-tâche ETUDE (50 %, bornes 1er mars -> 30 juin).
+    res_mixte = courbe(projet, element=lot_mixte, aujourdhui=jour)
+    assert res_mixte["avancement_physique_pct"] == 50.0
+    assert res_mixte["debut"] == date(2026, 3, 1)
+    assert res_mixte["fin_prevue"] == date(2026, 6, 30)
+
+    # Courbe d'une tâche feuille TRAVAUX : autorisée et exacte.
+    res_feuille = courbe(projet, element=tache_travaux, aujourdhui=jour)
+    assert res_feuille["element_id"] == str(tache_travaux.pk)
+    assert res_feuille["avancement_physique_pct"] == 50.0
+    assert res_feuille["debut"] == date(2026, 3, 1)
+    assert res_feuille["fin_prevue"] == date(2026, 6, 30)
+
+    res_feuille_mixte = courbe(projet, element=tache_mixte_travaux, aujourdhui=jour)
+    assert res_feuille_mixte["avancement_physique_pct"] == 50.0
+
+    # Refus explicite pour une branche ETUDE, une feuille ETUDE ou un parent d'études seules.
+    with pytest.raises(ErreurMetier):
+        courbe(projet, element=lot_etudes, aujourdhui=jour)
+    with pytest.raises(ErreurMetier):
+        courbe(projet, element=tache_etude, aujourdhui=jour)
+    with pytest.raises(ErreurMetier):
+        courbe(projet, element=groupe_etudes_seules, aujourdhui=jour)
+
+    # Liste des cases suivies + relevés enregistrés : lots ET tâches feuilles travaux uniquement.
+    cases_suivies = cases_pour_courbe(charger_arbre(projet, actifs_seulement=True))
+    attendus = {lot_travaux.pk, tache_travaux.pk, lot_mixte.pk, tache_mixte_travaux.pk}
+    assert {c.pk for c in cases_suivies} == attendus
+
+    nb_points = enregistrer_releve(projet, jour=jour)
+    assert nb_points == 5  # projet + 2 lots + 2 feuilles travaux
+    points = {
+        p.element_id: p.physique
+        for p in PointAvancement.objects.filter(projet=projet, jour=jour)
+    }
+    assert set(points.keys()) == {None, *attendus}
+    for valeur in points.values():
+        assert valeur == Decimal("50.00")
+
+    # Mise à jour idempotente en masse si une tâche feuille progresse le même jour.
+    tache_travaux.pourcentage_declare = Decimal("80.00")
+    tache_travaux.save(update_fields=["pourcentage_declare"])
+    assert enregistrer_releve(projet, jour=jour) == 5
+    points_maj = {
+        p.element_id: p.physique
+        for p in PointAvancement.objects.filter(projet=projet, jour=jour)
+    }
+    assert points_maj[tache_travaux.pk] == Decimal("80.00")
+    assert points_maj[lot_travaux.pk] == Decimal("80.00")
+    assert points_maj[None] == Decimal("65.00")
 
 
 @pytest.mark.django_db

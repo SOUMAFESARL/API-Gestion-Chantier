@@ -1,17 +1,20 @@
 """La courbe en S : le prévu, le réel, et la fin estimée (décision du 30/10/2026).
 
-- **Le prévu** se calcule à partir des dates et des montants du découpage : à chaque date,
+La courbe en S et ses relevés portent **exclusivement sur les travaux** (`NatureElement.TRAVAUX`) :
+les branches et tâches d'études (`NatureElement.ETUDE`) disposent de leur propre suivi dans
+l'espace Études & Visas et sont exclues des calculs d'avancement, de délais et de relevés.
+
+- **Le prévu** se calcule à partir des dates et des montants des travaux : à chaque date,
   l'avancement temporel du projet (ou de la case), pesé par la valeur comme le physique (ou en
-  moyenne simple si le découpage n'est pas chiffré), avec repli sur le projet si le découpage
-  n'a aucune date ou des dates partielles.
+  moyenne simple si le découpage travaux n'est pas chiffré), avec repli sur le projet si le
+  découpage n'a aucune date ou des dates partielles.
 - **Le réel** se lit dans les relevés (`PointAvancement`), plus la valeur du jour.
 - **La fin estimée** prolonge le rythme des 4 dernières semaines. Elle est seulement affichée,
   jamais appliquée aux dates. Sans progression sur la période, il n'y a pas d'estimation.
 
-Couverture des relevés :
+Couverture des relevés (travaux uniquement) :
 - le projet entier (`element=None`) ;
-- TOUS les éléments actifs de niveau 1 (`parent_id=None`), MÊME s'ils sont feuilles sans enfant ;
-- TOUS les éléments actifs des autres niveaux ayant au moins un enfant (`not arbre.est_feuille(e)`).
+- TOUS les éléments actifs de travaux (racines, regroupements intermédiaires et tâches feuilles).
 """
 
 from __future__ import annotations
@@ -21,9 +24,12 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
 
+from apps.core.enums import NatureElement
+from apps.core.exceptions import ErreurMetier
 from apps.projets.models import Element, PointAvancement
-from apps.projets.selectors.arbre import charger_arbre
+from apps.projets.selectors.arbre import Arbre, charger_arbre
 from apps.projets.services.calendrier_ouvre import calendrier_entreprise
 from apps.projets.services.indicateurs_temporels import calendrier_pour_elements
 from apps.projets.services.sante_calculs import (
@@ -34,7 +40,7 @@ from apps.projets.services.sante_calculs import (
     resultat_projet,
 )
 
-__all__ = ["cases_pour_courbe", "courbe", "enregistrer_releve"]
+__all__ = ["arbre_travaux", "cases_pour_courbe", "courbe", "enregistrer_releve"]
 
 FENETRE_RYTHME = 28
 PAS_PREVU = 7
@@ -128,38 +134,60 @@ def _temporel_projet(
     return float(round(moyenne, 2))
 
 
-def _cases_suivies(arbre):
-    from apps.projets.services.machine_etats import cases_suivies
+def arbre_travaux(arbre: Arbre) -> Arbre:
+    """Filtre l'arbre pour ne conserver que les éléments de travaux (hors études).
 
-    return cases_suivies(arbre)
-
-
-def cases_pour_courbe(arbre) -> list[Element]:
-    """Les cases suivies par la courbe en S :
-    - tous les éléments actifs de niveau 1 (`parent_id is None`), même feuilles ;
-    - tous les éléments actifs d'autres niveaux ayant au moins un enfant actif ;
-    - plus les éventuelles cases suivies (`cases_suivies`).
+    Une feuille active n'est retenue que si sa nature est `TRAVAUX`. Un parent actif n'est retenu
+    que si sa nature n'est pas `ETUDE` et qu'il conserve au moins un descendant actif de travaux,
+    afin qu'un regroupement ne contenant que des études ne devienne pas une fausse feuille.
     """
-    selection: list[Element] = []
-    vus = set()
-    for e in arbre.elements:
-        if not e.est_actif:
-            continue
-        if e.parent_id is None or not arbre.est_feuille(e):
-            selection.append(e)
-            vus.add(e.pk)
-    for c in _cases_suivies(arbre):
-        if c.est_actif and c.pk not in vus:
-            selection.append(c)
-            vus.add(c.pk)
-    return selection
+    gardes: list[Element] = []
+
+    def visiter(element: Element) -> bool:
+        if not element.est_actif or element.nature == NatureElement.ETUDE:
+            return False
+        enfants = arbre.enfants_actifs(element)
+        if not enfants:
+            gardes.append(element)
+            return True
+        enfants_gardes = False
+        for enfant in enfants:
+            if visiter(enfant):
+                enfants_gardes = True
+        if enfants_gardes:
+            gardes.append(element)
+            return True
+        return False
+
+    for racine in arbre.racines():
+        visiter(racine)
+
+    gardes.sort(key=lambda e: (e.profondeur, e.ordre, e.cree_le))
+    return Arbre(
+        projet=arbre.projet,
+        elements=gardes,
+        niveaux=arbre.niveaux,
+        actifs_seulement=arbre.actifs_seulement,
+    )
+
+
+def cases_pour_courbe(arbre: Arbre) -> list[Element]:
+    """Tous les éléments actifs de travaux suivis par la courbe en S :
+    racines, regroupements intermédiaires et tâches feuilles de travaux.
+    """
+    arbre_filtre = arbre_travaux(arbre)
+    return [
+        e
+        for e in arbre_filtre.elements
+        if e.est_actif and e.nature != NatureElement.ETUDE
+    ]
 
 
 def enregistrer_releve(projet, jour: date | None = None) -> int:
-    """Enregistre le relevé d'avancement du projet, de tous les éléments actifs de niveau 1
-    (même feuilles) et de toutes les cases parentes actives."""
+    """Enregistre le relevé d'avancement travaux du projet et de tous ses éléments actifs travaux
+    (racines, regroupements intermédiaires et tâches feuilles) en requêtes groupées."""
     jour = jour or timezone.localdate()
-    arbre = charger_arbre(projet, actifs_seulement=True)
+    arbre = arbre_travaux(charger_arbre(projet, actifs_seulement=True))
     if not arbre.elements:
         return 0
     resultats = calculer_arbre(arbre)
@@ -175,15 +203,40 @@ def enregistrer_releve(projet, jour: date | None = None) -> int:
     for case in cases_pour_courbe(arbre):
         resultat = resultats.get(case.pk)
         points.append((case, resultat.physique if resultat else None, temporels.get(case.pk)))
+
+    existants = {
+        p.element_id: p
+        for p in PointAvancement.objects.filter(projet=projet, jour=jour)
+    }
+    maintenant = timezone.now()
+    a_creer: list[PointAvancement] = []
+    a_mettre_a_jour: list[PointAvancement] = []
     for element, physique, temporel in points:
-        PointAvancement.objects.update_or_create(
-            projet=projet,
-            element=element,
-            jour=jour,
-            defaults={
-                "physique": None if physique is None else Decimal(str(round(physique, 2))),
-                "temporel": None if temporel is None else Decimal(str(round(temporel, 2))),
-            },
+        val_phys = None if physique is None else Decimal(str(round(physique, 2)))
+        val_temp = None if temporel is None else Decimal(str(round(temporel, 2)))
+        cle = element.pk if element is not None else None
+        existant = existants.get(cle)
+        if existant is None:
+            a_creer.append(
+                PointAvancement(
+                    projet=projet,
+                    element=element,
+                    jour=jour,
+                    physique=val_phys,
+                    temporel=val_temp,
+                )
+            )
+        elif existant.physique != val_phys or existant.temporel != val_temp:
+            existant.physique = val_phys
+            existant.temporel = val_temp
+            existant.modifie_le = maintenant
+            a_mettre_a_jour.append(existant)
+
+    if a_creer:
+        PointAvancement.objects.bulk_create(a_creer, ignore_conflicts=True)
+    if a_mettre_a_jour:
+        PointAvancement.objects.bulk_update(
+            a_mettre_a_jour, ["physique", "temporel", "modifie_le"]
         )
     return len(points)
 
@@ -267,21 +320,29 @@ def _fin_prevue_courbe(
 
 
 def courbe(projet, element: Element | None = None, aujourdhui: date | None = None) -> dict:
-    """Le prévu, le réel, le taux de délai et la fin estimée (100 % lecture pure sans écriture)."""
+    """Le prévu, le réel, le taux de délai et la fin estimée des travaux (100 % lecture pure)."""
     aujourdhui = aujourdhui or timezone.localdate()
-    arbre = charger_arbre(projet, actifs_seulement=True)
-    resultats = calculer_arbre(arbre)
+    arbre = arbre_travaux(charger_arbre(projet, actifs_seulement=True))
     if element is not None:
-        element = arbre.par_id.get(element.pk, element)
+        if element.pk not in arbre.par_id:
+            raise ErreurMetier(
+                _("La courbe en S porte uniquement sur les travaux et exclut les études.")
+            )
+        element = arbre.par_id[element.pk]
+    resultats = calculer_arbre(arbre)
     cible = element or projet
     debut, fin = _bornes(cible, arbre)
     fin_prevue = _fin_prevue_courbe(projet, element, arbre, fin)
 
+    res_cible = (
+        resultat_projet(projet, arbre, resultats)
+        if element is None
+        else resultats.get(element.pk)
+    )
+    avancement_partiel = bool(res_cible.partiel) if res_cible else False
+
     def physique_actuel():
-        if element is None:
-            return resultat_projet(projet, arbre, resultats).physique
-        resultat = resultats.get(element.pk)
-        return resultat.physique if resultat else None
+        return res_cible.physique if res_cible else None
 
     # Calendrier couvrant toutes les bornes utiles (prévisionnelles, contractuelles et jour J).
     debut_cont = getattr(cible, "date_debut_contractuelle", None) or getattr(
@@ -370,9 +431,9 @@ def courbe(projet, element: Element | None = None, aujourdhui: date | None = Non
     if taux_delai_prev is not None:
         taux_delai_prev = max(0.0, min(100.0, taux_delai_prev))
 
-    _, _, taux_delai_contractuel = _calculer_jours_ouvres_paire(
+    taux_delai_contractuel = _calculer_jours_ouvres_paire(
         debut_cont, fin_cont, aujourdhui, calendrier
-    )
+    )[2]
 
     ecart_physique_delai = (
         _arrondi_fini(actuel_fini - taux_delai_prev, 1)
@@ -415,6 +476,7 @@ def courbe(projet, element: Element | None = None, aujourdhui: date | None = Non
         "fin_estimee": fin_estimee,
         # Indicateurs serveur de taux d'écoulement des délais (plafonnés à 100 %).
         "avancement_physique_pct": actuel_fini,
+        "avancement_partiel": avancement_partiel,
         "taux_delai_previsionnel_pct": taux_delai_prev,
         "taux_delai_contractuel_pct": taux_delai_contractuel,
         "ecart_physique_delai_pts": ecart_physique_delai,

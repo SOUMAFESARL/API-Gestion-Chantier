@@ -220,3 +220,98 @@ def test_feries_multi_pays_et_rotation_equipe_nuit(entreprise_demo):
     assert rot.est_en_poste(date(2026, 6, 5)) is False
     cal_e = calendrier_equipe(equipe, date(2026, 6, 1), date(2026, 6, 10))
     assert cal_e.est_ouvre(date(2026, 6, 5)) is False
+
+
+@pytest.mark.django_db
+def test_validation_postes_rotations_et_courbe_calendrier_projet(entreprise_demo):
+    from apps.projets.serializers.calendrier import (
+        CalendrierProjetUpdateSerializer,
+        CycleRotationEquipeUpdateSerializer,
+    )
+    from apps.projets.services.courbe import courbe
+
+    dg = _creer_dg("dg-cal-val@demo.ci")
+    projet, _lot, _t, _e = _creer_projet_avec_arbre(dg, "PRJ-CAL-VAL-01")
+    equipe = EquipeChantier.objects.create(projet=projet, nom="Équipe 3x8")
+
+    # 1) Liste vide de postes refusée (ErreurMetier)
+    ser_vide = CalendrierProjetUpdateSerializer(data={"postes_travail": []})
+    with pytest.raises(ErreurMetier):
+        ser_vide.is_valid(raise_exception=True)
+
+    # 2) Codes dupliqués refusés
+    ser_dup = CalendrierProjetUpdateSerializer(
+        data={
+            "postes_travail": [
+                {"code": "MATIN", "libelle": "Matin 1", "debut": "06:00", "fin": "14:00"},
+                {"code": "MATIN", "libelle": "Matin 2", "debut": "14:00", "fin": "22:00"},
+            ]
+        }
+    )
+    with pytest.raises(ErreurMetier):
+        ser_dup.is_valid(raise_exception=True)
+
+    # 3) Changement de régime 3X8 sans postes => génération automatique + mapping poste_journal
+    ser_3x8 = CalendrierProjetUpdateSerializer(data={"regime_rotation": "3X8"})
+    assert ser_3x8.is_valid(raise_exception=True)
+    assert len(ser_3x8.validated_data["postes_travail"]) == 3
+
+    cal_proj = CalendrierProjet.objects.create(
+        projet=projet,
+        herite_entreprise=False,
+        lundi=True,
+        mardi=True,
+        mercredi=True,
+        jeudi=True,
+        vendredi=True,
+        samedi=True,
+        dimanche=False,
+        regime_rotation="3X8",
+        postes_travail=ser_3x8.validated_data["postes_travail"],
+    )
+    postes = cal_proj.postes_normalises()
+    assert [p["poste_journal"] for p in postes] == ["MATIN", "SOIR", "NUIT"]
+    # Horaires par poste demandé (NUIT renvoie 22:00 -> 06:00, pas 06:00 -> 14:00)
+    horaires_nuit = cal_proj.horaires_du_jour(date(2026, 6, 1), poste_journal="NUIT")
+    assert horaires_nuit["heure_debut"] == "22:00"
+    assert horaires_nuit["heure_fin"] == "06:00"
+    assert horaires_nuit["chevauche_minuit"] is True
+
+    # 4) Cycle de rotation actif avec jours OFF sans date_reference => refus explicite
+    ser_rot_ko = CycleRotationEquipeUpdateSerializer(
+        data={
+            "actif": True,
+            "poste_travail": "NUIT",
+            "heure_debut": "22:00",
+            "heure_fin": "06:00",
+            "jours_on": 5,
+            "jours_off": 2,
+            "date_reference": None,
+        }
+    )
+    with pytest.raises(ErreurMetier):
+        ser_rot_ko.is_valid(raise_exception=True)
+
+    ser_rot_ok = CycleRotationEquipeUpdateSerializer(
+        data={
+            "actif": True,
+            "poste_travail": "NUIT",
+            "heure_debut": "22:00",
+            "heure_fin": "06:00",
+            "jours_on": 5,
+            "jours_off": 2,
+            "date_reference": "2026-06-01",
+        }
+    )
+    assert ser_rot_ok.is_valid(raise_exception=True)
+    assert ser_rot_ok.validated_data["chevauche_minuit"] is True
+
+    # 5) Courbe en S compte les samedis travaillés du CalendrierProjet (6 jours/semaine)
+    projet.date_debut_prevue = date(2026, 6, 1)  # lundi
+    projet.date_fin_prevue = date(2026, 6, 7)    # dimanche
+    projet.save(update_fields=["date_debut_prevue", "date_fin_prevue"])
+    res_courbe = courbe(projet, aujourdhui=date(2026, 6, 6))
+    # Lundi 1 -> Samedi 6 inclus = 6 jours ouvrés sur le chantier (au lieu de 5 pour l'entreprise)
+    assert res_courbe["jours_ouvres_totaux"] == 6
+    assert res_courbe["jours_ouvres_ecoules"] == 6
+    assert equipe.pk is not None

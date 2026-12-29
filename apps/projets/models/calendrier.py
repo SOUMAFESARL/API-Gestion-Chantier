@@ -35,12 +35,14 @@ __all__ = [
     "HEURE_FIN_DEFAUT",
     "JOURS_SEMAINE",
     "POSTES_DEFAUT_PROJET",
+    "POSTES_MODELES_PAR_REGIME",
     "CalendrierProjet",
     "CycleRotationEquipe",
     "ExceptionCalendrier",
     "RegimeRotation",
     "SemaineType",
     "horaires_travail_par_defaut",
+    "poste_journal_pour_poste",
 ]
 
 POSTES_DEFAUT_PROJET: tuple[dict, ...] = (
@@ -52,6 +54,89 @@ POSTES_DEFAUT_PROJET: tuple[dict, ...] = (
         "chevauche_minuit": False,
     },
 )
+
+POSTES_MODELES_PAR_REGIME: dict[str, tuple[dict, ...]] = {
+    "STANDARD": POSTES_DEFAUT_PROJET,
+    "2X8": (
+        {
+            "code": "MATIN",
+            "libelle": "Poste du matin",
+            "debut": "06:00",
+            "fin": "14:00",
+            "chevauche_minuit": False,
+        },
+        {
+            "code": "APRES_MIDI",
+            "libelle": "Poste d'après-midi",
+            "debut": "14:00",
+            "fin": "22:00",
+            "chevauche_minuit": False,
+        },
+    ),
+    "3X8": (
+        {
+            "code": "MATIN",
+            "libelle": "Poste du matin",
+            "debut": "06:00",
+            "fin": "14:00",
+            "chevauche_minuit": False,
+        },
+        {
+            "code": "APRES_MIDI",
+            "libelle": "Poste d'après-midi",
+            "debut": "14:00",
+            "fin": "22:00",
+            "chevauche_minuit": False,
+        },
+        {
+            "code": "NUIT",
+            "libelle": "Poste de nuit",
+            "debut": "22:00",
+            "fin": "06:00",
+            "chevauche_minuit": True,
+        },
+    ),
+    "CONTINU": (
+        {
+            "code": "CONTINU_JOUR",
+            "libelle": "Poste continu (jour)",
+            "debut": "06:00",
+            "fin": "18:00",
+            "chevauche_minuit": False,
+        },
+        {
+            "code": "CONTINU_NUIT",
+            "libelle": "Poste continu (nuit)",
+            "debut": "18:00",
+            "fin": "06:00",
+            "chevauche_minuit": True,
+        },
+    ),
+}
+
+
+def poste_journal_pour_poste(poste: dict) -> str:
+    """Projette un poste du calendrier de chantier vers le code canonique du journal
+    (`JOURNEE`, `MATIN`, `SOIR` ou `NUIT`)."""
+    code = str(poste.get("code") or "").strip().upper()
+    if code in ("JOUR", "JOURNEE", "CONTINU_JOUR"):
+        return "JOURNEE"
+    if code == "MATIN":
+        return "MATIN"
+    if code in ("SOIR", "APRES_MIDI"):
+        return "SOIR"
+    if code in ("NUIT", "CONTINU_NUIT"):
+        return "NUIT"
+    debut = str(poste.get("debut") or HEURE_DEBUT_DEFAUT).strip()
+    fin = str(poste.get("fin") or HEURE_FIN_DEFAUT).strip()
+    chevauche = bool(poste.get("chevauche_minuit")) or (fin < debut)
+    if chevauche or debut >= "20:00" or debut < "04:00":
+        return "NUIT"
+    if debut >= "13:00":
+        return "SOIR"
+    if fin <= "15:00":
+        return "MATIN"
+    return "JOURNEE"
 
 
 class RegimeRotation(models.TextChoices):
@@ -291,19 +376,35 @@ class CalendrierProjet(ModeleEntreprise):
             debut = str(p.get("debut") or HEURE_DEBUT_DEFAUT).strip() or HEURE_DEBUT_DEFAUT
             fin = str(p.get("fin") or HEURE_FIN_DEFAUT).strip() or HEURE_FIN_DEFAUT
             chevauche = bool(p.get("chevauche_minuit")) or (fin < debut)
-            resultat.append(
-                {
-                    "code": str(p.get("code") or "JOUR").strip().upper(),
-                    "libelle": str(p.get("libelle") or "Poste de travail").strip(),
-                    "debut": debut,
-                    "fin": fin,
-                    "chevauche_minuit": chevauche,
-                }
-            )
-        return resultat or _postes_travail_defaut()
+            entree = {
+                "code": str(p.get("code") or "JOUR").strip().upper(),
+                "libelle": str(p.get("libelle") or "Poste de travail").strip(),
+                "debut": debut,
+                "fin": fin,
+                "chevauche_minuit": chevauche,
+            }
+            entree["poste_journal"] = poste_journal_pour_poste(entree)
+            resultat.append(entree)
+        if not resultat:
+            defaut = dict(POSTES_DEFAUT_PROJET[0])
+            defaut["poste_journal"] = poste_journal_pour_poste(defaut)
+            return [defaut]
+        return resultat
 
-    def horaires_du_jour(self, jour: date) -> dict[str, object]:
-        poste = self.postes_normalises()[0]
+    def horaires_du_jour(self, jour: date, poste_journal: str | None = None) -> dict[str, object]:
+        postes = self.postes_normalises()
+        cible = None
+        if poste_journal:
+            code_cible = str(poste_journal).strip().upper()
+            cible = next(
+                (
+                    p
+                    for p in postes
+                    if p.get("poste_journal") == code_cible or p.get("code") == code_cible
+                ),
+                None,
+            )
+        poste = cible or postes[0]
         return {
             "heure_debut": poste["debut"],
             "heure_fin": poste["fin"],

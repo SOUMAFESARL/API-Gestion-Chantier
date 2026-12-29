@@ -19,9 +19,11 @@ ne harcèle personne.
 """
 
 import logging
+import re
 from datetime import date
 
 from django.db import transaction
+from django.utils import timezone
 
 from apps.audit.services import journaliser
 from apps.chantier.models import JournalChantier, RelanceJournal
@@ -35,12 +37,49 @@ from apps.chantier.services.journal import (
 from apps.core.emails import adresse_frontend, envoyer
 from apps.core.enums import ActionAudit
 from apps.core.exceptions import ErreurMetier
-from apps.projets.services.calendrier_ouvre import Calendrier, calendrier_entreprise
+from apps.projets.models.calendrier import CalendrierProjet, SemaineType
+from apps.projets.services.calendrier_ouvre import (
+    Calendrier,
+    calendrier_projet,
+)
 
 logger = logging.getLogger(__name__)
 
 #: Les chantiers dont le journal attend un rapport chaque jour ouvré.
 STATUTS_SUIVIS = ("EN_COURS", "EN_RETARD", "CRITIQUE")
+HEURE_RELANCE_DEFAUT = "17:30"
+DELAI_ESCALADE_MINUTES = 30
+_FORMAT_HEURE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+def _ajouter_minutes(heure_str: str, minutes: int) -> str:
+    """Ajoute `minutes` à une heure HH:MM, bornée à 23:59."""
+    propre = heure_str.strip() if _FORMAT_HEURE.match(heure_str.strip()) else HEURE_RELANCE_DEFAUT
+    heures, mins = (int(part) for part in propre.split(":"))
+    total = min(23 * 60 + 59, max(0, heures * 60 + mins + minutes))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def horaires_relance_jour(jour: date | None = None, projet=None) -> tuple[str, str]:
+    """Rend `(heure_relance, heure_escalade)` pour `jour` (calendrier chantier ou entreprise)."""
+    cible_jour = jour or aujourdhui()
+    brut = ""
+    if projet is not None:
+        try:
+            cal_proj = CalendrierProjet.objects.filter(
+                projet=projet, supprime_le__isnull=True
+            ).first()
+            if cal_proj is not None:
+                brut = str(cal_proj.horaires_du_jour(cible_jour).get("heure_fin") or "")
+        except Exception:
+            brut = ""
+    if not brut:
+        try:
+            brut = str(SemaineType.courante().horaires_du_jour(cible_jour).get("heure_fin") or "")
+        except Exception:
+            brut = ""
+    heure_relance = brut.strip() if _FORMAT_HEURE.match(brut.strip()) else HEURE_RELANCE_DEFAUT
+    return heure_relance, _ajouter_minutes(heure_relance, DELAI_ESCALADE_MINUTES)
 
 ETAPE_EXTERNE = {
     "CC": "REDACTION",
@@ -118,11 +157,11 @@ def verifier_ligne(
     if journal is None:
         if projet.statut not in STATUTS_SUIVIS:
             raise ErreurMetier("Ce chantier n'attend pas de rapport journalier.")
-        cal = calendrier or calendrier_entreprise(date_rapport, date_rapport)
+        cal = calendrier or calendrier_projet(projet, date_rapport, date_rapport)
         if not cal.est_ouvre(date_rapport):
             raise ErreurMetier(
                 "Aucun rapport n'est attendu ce jour : "
-                "il n'est pas ouvré dans le calendrier de l'entreprise."
+                "il n'est pas ouvré dans le calendrier du chantier."
             )
 
 
@@ -216,16 +255,26 @@ def _envoyer(relance: RelanceJournal, personne) -> bool:
     return envoye
 
 
-def relancer_rapports_manquants(jour: date | None = None) -> dict:
-    """La relance automatique de 17 h 30 : chaque rédacteur sans rapport remis ce jour."""
+def relancer_rapports_manquants(
+    jour: date | None = None,
+    *,
+    respecter_horaire: bool = False,
+    heure_courante: str | None = None,
+) -> dict:
+    """La relance automatique calée sur la fin de journée du calendrier d'entreprise."""
     from apps.projets.models import Projet
 
     jour = jour or aujourdhui()
+    maintenant_hhmm = heure_courante or timezone.localtime().strftime("%H:%M")
     bilan = {"relances": 0, "deja_relances": 0, "sans_destinataire": 0, "echecs": 0}
-    cal = calendrier_entreprise(jour, jour)
-    if not cal.est_ouvre(jour):
-        return bilan
     for projet in Projet.objects.filter(statut__in=STATUTS_SUIVIS).select_related("chef_projet"):
+        cal = calendrier_projet(projet, jour, jour)
+        if not cal.est_ouvre(jour):
+            continue
+        if respecter_horaire and jour == aujourdhui():
+            heure_relance_projet, _ = horaires_relance_jour(jour, projet=projet)
+            if maintenant_hhmm < heure_relance_projet:
+                continue
         if jour < premier_jour_rapport(projet):
             continue
         redacteurs = [t.utilisateur for t in titulaires(projet, REDIGER)] or [None]

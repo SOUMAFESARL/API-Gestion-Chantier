@@ -100,7 +100,12 @@ def indicateurs_temporels_element(
     cal = calendrier
     if cal is None:
         debut, fin = _extraire_bornes_dates(element, date_ref)
-        cal = calendrier_entreprise(debut, fin)
+        projet = getattr(element, "projet", None)
+        cal = (
+            calendrier_projet(projet, debut, fin)
+            if projet is not None
+            else calendrier_entreprise(debut, fin)
+        )
 
     av_temp = calculer_avancement_temporel_element(element, date_ref, cal)
     delta = calculer_delta_element(element, date_ref, cal, physique)
@@ -132,14 +137,24 @@ def calendrier_pour_elements(
     elements: Any,
     date_reference: date | None = None,
 ) -> Any:
-    """Instancie un calendrier unique couvrant un ensemble de cases."""
+    """Instancie un calendrier unique couvrant un ensemble de cases (priorité au projet unique)."""
+    from apps.projets.models import Projet
+
     date_ref = date_reference if date_reference is not None else timezone.localdate()
     dates_min: list[date] = [date_ref]
     dates_max: list[date] = [date_ref]
+    projets_vus: dict[Any, Any] = {}
 
     for element in elements:
         d_min, d_max = _extraire_bornes_dates(element, date_ref)
         dates_min.append(d_min)
         dates_max.append(d_max)
+        if isinstance(element, Projet):
+            projets_vus[element.pk] = element
+        elif getattr(element, "projet_id", None) and getattr(element, "projet", None) is not None:
+            projets_vus[element.projet_id] = element.projet
 
+    if len(projets_vus) == 1:
+        projet_unique = next(iter(projets_vus.values()))
+        return calendrier_projet(projet_unique, min(dates_min), max(dates_max))
     return calendrier_entreprise(min(dates_min), max(dates_max))

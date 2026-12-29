@@ -12,6 +12,7 @@ from rest_framework import serializers
 from apps.core.exceptions import ErreurConflit, ErreurMetier
 from apps.projets.models.calendrier import (
     JOURS_SEMAINE,
+    POSTES_MODELES_PAR_REGIME,
     CalendrierProjet,
     CycleRotationEquipe,
     ExceptionCalendrier,
@@ -205,14 +206,24 @@ class PosteTravailSerializer(serializers.Serializer):
     chevauche_minuit = serializers.BooleanField(required=False, default=False)
 
     def validate(self, attrs):
+        code = str(attrs.get("code") or "").strip().upper()
+        libelle = str(attrs.get("libelle") or "").strip()
+        if not code:
+            raise serializers.ValidationError(_("Le code du poste de travail est obligatoire."))
+        if not libelle:
+            raise serializers.ValidationError(
+                _("Le libellé du poste de travail est obligatoire.")
+            )
         debut = str(attrs.get("debut") or "").strip()
         fin = str(attrs.get("fin") or "").strip()
         if not FORMAT_HEURE_RE.match(debut) or not FORMAT_HEURE_RE.match(fin):
-            raise serializers.ValidationError("Les horaires doivent être au format HH:MM.")
+            raise serializers.ValidationError(_("Les horaires doivent être au format HH:MM."))
         if fin == debut:
             raise serializers.ValidationError(
-                "L'heure de fin ne peut pas être identique à l'heure de début."
+                _("L'heure de fin ne peut pas être identique à l'heure de début.")
             )
+        attrs["code"] = code
+        attrs["libelle"] = libelle
         attrs["debut"] = debut
         attrs["fin"] = fin
         attrs["chevauche_minuit"] = bool(attrs.get("chevauche_minuit")) or (fin < debut)
@@ -278,6 +289,31 @@ class CalendrierProjetUpdateSerializer(serializers.Serializer):
                 raise ErreurMetier(
                     "Le calendrier du projet doit comporter au moins un jour travaillé."
                 )
+        if "postes_travail" in attrs:
+            postes = attrs["postes_travail"]
+            if not postes:
+                raise ErreurMetier(
+                    _("Le calendrier du projet doit comporter au moins un poste de travail.")
+                )
+            codes_vus: set[str] = set()
+            for p in postes:
+                code = p["code"].upper()
+                if code in codes_vus:
+                    raise ErreurMetier(
+                        _("Deux postes de travail ne peuvent pas porter le même code.")
+                    )
+                codes_vus.add(code)
+        elif (
+            "regime_rotation" in attrs
+            and attrs["regime_rotation"] in POSTES_MODELES_PAR_REGIME
+            and (
+                instance is None
+                or attrs["regime_rotation"] != getattr(instance, "regime_rotation", None)
+            )
+        ):
+            attrs["postes_travail"] = [
+                dict(p) for p in POSTES_MODELES_PAR_REGIME[attrs["regime_rotation"]]
+            ]
         if "exceptions_locales" in attrs:
             attrs["exceptions_locales"] = [
                 {
@@ -322,10 +358,20 @@ class CycleRotationEquipeUpdateSerializer(serializers.Serializer):
         ).strip()
         fin = str(attrs.get("heure_fin", getattr(instance, "heure_fin", "17:00"))).strip()
         if not FORMAT_HEURE_RE.match(debut) or not FORMAT_HEURE_RE.match(fin):
-            raise serializers.ValidationError("Les horaires doivent être au format HH:MM.")
+            raise serializers.ValidationError(_("Les horaires doivent être au format HH:MM."))
         if fin == debut:
             raise ErreurMetier(
-                "L'heure de fin ne peut pas être identique à l'heure de début."
+                _("L'heure de fin ne peut pas être identique à l'heure de début.")
+            )
+        actif = attrs.get("actif", getattr(instance, "actif", False))
+        jours_off = attrs.get("jours_off", getattr(instance, "jours_off", 2))
+        date_ref = attrs.get("date_reference", getattr(instance, "date_reference", None))
+        if actif and jours_off > 0 and date_ref is None:
+            raise ErreurMetier(
+                _(
+                    "La date de début du cycle est obligatoire lorsque la rotation avec "
+                    "jours de repos est activée."
+                )
             )
         attrs["heure_debut"] = debut
         attrs["heure_fin"] = fin

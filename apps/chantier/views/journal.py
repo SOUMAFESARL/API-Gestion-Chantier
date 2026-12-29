@@ -59,7 +59,7 @@ from apps.chantier.services.journal import (
     supprimer_brouillon,
 )
 from apps.chantier.services.pdf_journal import generer_pdf_journal_chantier
-from apps.chantier.services.relance import ETAPE_EXTERNE
+from apps.chantier.services.relance import ETAPE_EXTERNE, horaires_relance_jour
 from apps.core.droits import est_dg
 
 
@@ -132,19 +132,46 @@ class JournalRapportsView(APIView):
         )
         qs = qs.defer("saisie", "photographie").prefetch_related(None)
         jour_cible = params.get("date") or aujourdhui()
+        regime_rotation = "STANDARD"
+        postes_travail: list[dict] = []
         if params.get("projet"):
             # Pour un chantier précis, la fenêtre suit la même règle que l'enregistrement :
             # jamais avant le premier jour qui attend un rapport.
+            from apps.projets.models.calendrier import CalendrierProjet, SemaineType
+            from apps.projets.services.calendrier_ouvre import calendrier_projet
+
             projet = get_object_or_404(projets_visibles(request), pk=params["projet"])
             jours = jours_saisissables_projet(
                 projet, conserver=qs.values_list("rapport__date_rapport", flat=True)
             )
+            est_ouvre = calendrier_projet(projet, jour_cible, jour_cible).est_ouvre(jour_cible)
+            cal_proj = CalendrierProjet.objects.filter(
+                projet=projet, supprime_le__isnull=True
+            ).first()
+            if cal_proj is not None:
+                regime_rotation = cal_proj.regime_rotation
+                postes_travail = cal_proj.postes_normalises()
+            else:
+                horaires = SemaineType.courante().horaires_du_jour(jour_cible)
+                postes_travail = [
+                    {
+                        "code": "JOUR",
+                        "poste_journal": "JOURNEE",
+                        "libelle": "Poste de jour",
+                        "debut": str(horaires["heure_debut"]),
+                        "fin": str(horaires["heure_fin"]),
+                        "chevauche_minuit": bool(horaires["chevauche_minuit"]),
+                    }
+                ]
         else:
             jours = jours_saisissables_ouvres()
+            est_ouvre = est_jour_ouvre_entreprise(jour_cible)
         return Response(
             {
                 "aujourdhui": aujourdhui().isoformat(),
-                "est_jour_ouvre": est_jour_ouvre_entreprise(jour_cible),
+                "est_jour_ouvre": est_ouvre,
+                "regime_rotation": regime_rotation,
+                "postes_travail": postes_travail,
                 "jours_saisissables": [d.isoformat() for d in jours],
                 "resultats": [
                     {
@@ -553,6 +580,7 @@ class JournalView(APIView):
         from django.utils import timezone
 
         jour_courant = aujourdhui()
+        heure_alerte, heure_escalade = horaires_relance_jour(jour_courant)
         jours = (
             jours_saisissables_projet(projet, jour_courant)
             if params.get("projet")
@@ -562,6 +590,8 @@ class JournalView(APIView):
             {
                 "aujourdhui": jour_courant.isoformat(),
                 "est_jour_ouvre": est_jour_ouvre_entreprise(jour_courant),
+                "heure_alerte_non_soumis": heure_alerte,
+                "heure_escalade": heure_escalade,
                 "jours_saisissables": [d.isoformat() for d in jours],
                 "lu_le": timezone.now().isoformat(),
                 "resultats": journal_periode(request, debut, fin, projet_id=params.get("projet")),

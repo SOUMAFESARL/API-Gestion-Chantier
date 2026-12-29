@@ -510,12 +510,21 @@ def preparation(
 
     cal_proj = CalendrierProjet.objects.filter(projet=projet, supprime_le__isnull=True).first()
     if cal_proj is not None:
-        horaires_defaut = cal_proj.horaires_du_jour(jour)
+        horaires_defaut = cal_proj.horaires_du_jour(jour, poste_journal=poste)
         postes_travail = cal_proj.postes_normalises()
         regime_rotation = cal_proj.regime_rotation
     else:
         horaires_defaut = SemaineType.courante().horaires_du_jour(jour)
-        postes_travail = []
+        postes_travail = [
+            {
+                "code": "JOUR",
+                "poste_journal": "JOURNEE",
+                "libelle": "Poste de jour",
+                "debut": str(horaires_defaut["heure_debut"]),
+                "fin": str(horaires_defaut["heure_fin"]),
+                "chevauche_minuit": bool(horaires_defaut["chevauche_minuit"]),
+            }
+        ]
         regime_rotation = "STANDARD"
 
     equipes_preparees = list(contexte.get("equipes", []))

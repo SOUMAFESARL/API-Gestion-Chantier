@@ -30,7 +30,7 @@ from apps.core.enums import NatureElement
 from apps.core.exceptions import ErreurMetier
 from apps.projets.models import Element, PointAvancement
 from apps.projets.selectors.arbre import Arbre, charger_arbre
-from apps.projets.services.calendrier_ouvre import calendrier_entreprise
+from apps.projets.services.calendrier_ouvre import calendrier_projet
 from apps.projets.services.indicateurs_temporels import calendrier_pour_elements
 from apps.projets.services.sante_calculs import (
     calculer_arbre,
@@ -354,7 +354,7 @@ def courbe(projet, element: Element | None = None, aujourdhui: date | None = Non
     dates_cal = [
         d for d in (debut, fin, fin_prevue, debut_cont, fin_cont, aujourdhui) if d is not None
     ]
-    calendrier = calendrier_entreprise(min(dates_cal), max(dates_cal))
+    calendrier = calendrier_projet(projet, min(dates_cal), max(dates_cal))
 
     # Le prévu, une valeur par semaine du début à la fin, plus la fin elle-même.
     prevu = []

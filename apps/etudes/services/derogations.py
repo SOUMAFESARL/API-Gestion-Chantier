@@ -9,10 +9,14 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.enums import ActionAudit, NatureProjet
 from apps.core.exceptions import ErreurConflit, ErreurMetier
-from apps.etudes.models import DerogationEtude, DossierEtude
+from apps.etudes.models import DerogationEtude, DossierEtude, PieceEtude
 from apps.etudes.services.notifications import notifier_derogation_etude
 from apps.etudes.services.verrou import STATUTS_ETUDE_VALIDES
-from apps.etudes.services.visas import deposer_justificatif_ged
+from apps.etudes.services.visas import (
+    deposer_justificatif_ged,
+    fusionner_fichiers_etude,
+    nom_piece_etude_ged,
+)
 from apps.ged.models import Document
 from apps.projets.services.machine_etats import verifier_statut_projet_pour_ecriture
 
@@ -34,11 +38,12 @@ def accorder_derogation_etude(
     *,
     motif: str,
     accord_moa_fichier=None,
+    accords_moa_fichiers=None,
     accord_moa_document_id=None,
     accorde_par,
     request=None,
 ) -> DerogationEtude:
-    """Accorde une dérogation tracée par la Direction avec motif >= 30 car. et accord écrit MOA."""
+    """Accorde une dérogation tracée Direction (motif >= 30 car. et accord(s) écrit(s) MOA)."""
     verifier_statut_projet_pour_ecriture(dossier.projet)
     dossier = DossierEtude.objects.select_for_update().select_related("projet").get(pk=dossier.pk)
     if dossier.projet.nature_projet != NatureProjet.PUBLIC:
@@ -65,19 +70,32 @@ def accorder_derogation_etude(
             }
         )
 
-    doc_accord = None
-    if accord_moa_fichier is not None:
-        doc_accord = deposer_justificatif_ged(
-            projet=dossier.projet,
-            fichier=accord_moa_fichier,
-            nom=f"Accord écrit MOA — Dérogation {dossier.reference}",
-            description=(
-                "Accord écrit du maître d'ouvrage justifiant la dérogation "
-                f"sur {dossier.reference}."
-            ),
-            auteur=accorde_par,
-            request=request,
-        )
+    liste_accords = fusionner_fichiers_etude(
+        fichier=accord_moa_fichier,
+        fichiers=accords_moa_fichiers,
+        champ="accords_moa_fichiers",
+    )
+    docs_accords: list[Document] = []
+    if liste_accords:
+        multiple = len(liste_accords) > 1
+        for f_acc in liste_accords:
+            docs_accords.append(
+                deposer_justificatif_ged(
+                    projet=dossier.projet,
+                    fichier=f_acc,
+                    nom=nom_piece_etude_ged(
+                        f"Accord écrit MOA — Dérogation {dossier.reference}",
+                        f_acc,
+                        multiple=multiple,
+                    ),
+                    description=(
+                        "Accord écrit du maître d'ouvrage justifiant la dérogation "
+                        f"sur {dossier.reference}."
+                    ),
+                    auteur=accorde_par,
+                    request=request,
+                )
+            )
     elif accord_moa_document_id:
         doc_accord = Document.objects.filter(
             pk=accord_moa_document_id, projet=dossier.projet
@@ -90,6 +108,7 @@ def accorder_derogation_etude(
                     )
                 }
             )
+        docs_accords.append(doc_accord)
     else:
         raise ValidationError(
             {
@@ -99,13 +118,24 @@ def accorder_derogation_etude(
             }
         )
 
+    doc_principal = docs_accords[0]
     derogation = DerogationEtude.objects.create(
         dossier=dossier,
         motif=motif_propre,
-        accord_moa_document=doc_accord,
+        accord_moa_document=doc_principal,
         accorde_par=accorde_par,
         est_active=True,
     )
+    for ordre, doc in enumerate(docs_accords):
+        PieceEtude.objects.create(
+            dossier=dossier,
+            role=PieceEtude.RolePiece.ACCORD_DEROGATION,
+            numero_version=max(1, dossier.numero_version_courante or 1),
+            ordre=ordre,
+            document=doc,
+            derogation=derogation,
+            cree_par=accorde_par,
+        )
 
     from apps.audit.services import journaliser
 
@@ -119,7 +149,8 @@ def accorder_derogation_etude(
             "dossier_id": str(dossier.pk),
             "reference": dossier.reference,
             "motif": motif_propre,
-            "accord_moa_document_id": str(doc_accord.pk),
+            "accord_moa_document_id": str(doc_principal.pk),
+            "nb_accords_moa": len(docs_accords),
         },
     )
     notifier_derogation_etude(

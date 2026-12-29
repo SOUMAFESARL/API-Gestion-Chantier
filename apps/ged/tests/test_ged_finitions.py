@@ -12,7 +12,12 @@ from PIL import Image
 from apps.core.enums import CategorieDocument, StatutProjet
 from apps.ged.permissions import est_projet_modifiable_ged
 from apps.ged.services.documents import deposer_document, modifier_document
-from apps.ged.services.miniatures import est_apercu_inline_autorise, obtenir_ou_generer_miniature
+from apps.ged.services.miniatures import (
+    est_apercu_inline_autorise,
+    est_version_image,
+    obtenir_ou_generer_miniature,
+)
+from apps.ged.validators import valider_fichier_ged
 from apps.projets.models import Projet
 
 
@@ -30,8 +35,30 @@ def test_apercu_inline_restreint_aux_pdf_et_images():
     assert est_apercu_inline_autorise(
         SimpleNamespace(mime_type="image/jpeg", nom_fichier_affiche="photo.jpg")
     )
+    assert est_apercu_inline_autorise(
+        SimpleNamespace(mime_type="image/webp", nom_fichier_affiche="facade.webp")
+    )
+    assert est_version_image(
+        SimpleNamespace(
+            mime_type="image/webp",
+            nom_fichier_affiche="facade.webp",
+            fichier=SimpleNamespace(name="facade.webp"),
+        )
+    )
     assert not est_apercu_inline_autorise(
         SimpleNamespace(mime_type="application/acad", nom_fichier_affiche="plan.dwg")
+    )
+    # Le validateur GED enregistre les plans AutoCAD en image/vnd.dwg :
+    # jamais traités comme image prévisualisable.
+    assert not est_apercu_inline_autorise(
+        SimpleNamespace(mime_type="image/vnd.dwg", nom_fichier_affiche="plan.dwg")
+    )
+    assert not est_version_image(
+        SimpleNamespace(
+            mime_type="image/vnd.dwg",
+            nom_fichier_affiche="plan.dwg",
+            fichier=SimpleNamespace(name="plan.dwg"),
+        )
     )
     assert not est_apercu_inline_autorise(
         SimpleNamespace(
@@ -39,6 +66,16 @@ def test_apercu_inline_restreint_aux_pdf_et_images():
             nom_fichier_affiche="note.docx",
         )
     )
+
+
+def test_validation_ged_accepte_image_webp():
+    img = Image.new("RGB", (64, 64), color=(24, 92, 168))
+    buf = io.BytesIO()
+    img.save(buf, format="WEBP")
+    fichier = SimpleUploadedFile("facade.webp", buf.getvalue(), content_type="image/webp")
+    meta = valider_fichier_ged(fichier, CategorieDocument.ETUDES_VISAS)
+    assert meta["extension"] == ".webp"
+    assert meta["type_mime"] == "image/webp"
 
 
 @pytest.mark.django_db
@@ -86,7 +123,7 @@ def test_miniature_generee_sans_alterer_hash_ni_original():
         version.refresh_from_db()
         assert version.hash_sha256 == hash_avant
 
-        # Reclassement d'une photo automatique (categorie_photo / element uniquement) sans altérer le hash.
+        # Reclassement d'une photo automatique sans altérer le hash.
         doc.est_automatique = True
         doc.save(update_fields=["est_automatique"])
         doc_reclasse = modifier_document(

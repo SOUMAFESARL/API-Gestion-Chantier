@@ -16,7 +16,7 @@ from apps.core.enums import (
 from apps.core.fields import MontantField
 from apps.core.models import ModeleEntreprise
 
-__all__ = ["DerogationEtude", "DossierEtude", "VisaEtude"]
+__all__ = ["DerogationEtude", "DossierEtude", "PieceEtude", "VisaEtude"]
 
 
 class DossierEtude(ModeleEntreprise):
@@ -253,3 +253,81 @@ class DerogationEtude(ModeleEntreprise):
 
     def __str__(self) -> str:
         return f"Dérogation {self.dossier.reference}"
+
+
+class PieceEtude(ModeleEntreprise):
+    """Pièce GED rattachée à un dossier d'étude (livrable, MOA, visa ou dérogation)."""
+
+    class RolePiece(models.TextChoices):
+        LIVRABLE = "LIVRABLE", _("Livrable technique (plan / note de calcul)")
+        JUSTIFICATIF_MOA = "JUSTIFICATIF_MOA", _("Justificatif MOA")
+        JUSTIFICATIF_VISA = "JUSTIFICATIF_VISA", _("Justificatif de visa / levée de réserves")
+        ACCORD_DEROGATION = "ACCORD_DEROGATION", _("Accord écrit MOA (dérogation)")
+
+    dossier = models.ForeignKey(
+        DossierEtude,
+        on_delete=models.CASCADE,
+        related_name="pieces",
+        verbose_name=_("dossier d'étude"),
+    )
+    role = models.CharField(
+        _("rôle de la pièce"),
+        max_length=25,
+        choices=RolePiece.choices,
+        db_index=True,
+    )
+    numero_version = models.PositiveIntegerField(
+        _("numéro de version du dossier"),
+        default=1,
+        db_index=True,
+    )
+    ordre = models.PositiveSmallIntegerField(_("ordre d'affichage"), default=0)
+    document = models.ForeignKey(
+        "ged.Document",
+        on_delete=models.CASCADE,
+        related_name="pieces_etudes",
+        verbose_name=_("document GED"),
+    )
+    version_document = models.ForeignKey(
+        "ged.VersionDocument",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="pieces_etudes",
+        verbose_name=_("version GED spécifique"),
+    )
+    visa = models.ForeignKey(
+        VisaEtude,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="pieces",
+        verbose_name=_("visa associé"),
+    )
+    derogation = models.ForeignKey(
+        DerogationEtude,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="pieces",
+        verbose_name=_("dérogation associée"),
+    )
+    commentaire = models.CharField(_("commentaire"), max_length=500, blank=True, default="")
+    depose_le = models.DateTimeField(_("déposé le"), auto_now_add=True)
+
+    class Meta:
+        db_table = "etude_piece"
+        verbose_name = _("pièce d'étude")
+        verbose_name_plural = _("pièces d'études")
+        ordering = ["-numero_version", "ordre", "cree_le"]
+        indexes = [
+            models.Index(
+                fields=["dossier", "role", "numero_version"],
+                name="idx_piece_dos_role_ver",
+            ),
+            models.Index(fields=["visa"], name="idx_piece_visa"),
+            models.Index(fields=["derogation"], name="idx_piece_derogation"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.dossier.reference} [{self.role} v{self.numero_version}]"

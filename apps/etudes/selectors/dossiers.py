@@ -27,12 +27,16 @@ def _queryset_dossiers_base():
         "elements_travaux_verrouilles",
         "document_courant__versions",
         "justificatif_moa_document__versions",
+        "pieces__document__versions",
+        "pieces__version_document",
         "visas__justificatif_document__versions",
+        "visas__pieces__document__versions",
         "visas__auteur_utilisateur",
         "visas__enregistre_par",
         "derogations__accorde_par",
         "derogations__cloturee_par",
         "derogations__accord_moa_document__versions",
+        "derogations__pieces__document__versions",
     )
 
 
@@ -50,8 +54,8 @@ def obtenir_dossier_etude(projet, dossier_id) -> DossierEtude | None:
     return _queryset_dossiers_base().filter(projet=projet, pk=dossier_id).first()
 
 
-def documents_bpe_par_dossier(dossiers_ids: list[UUID]) -> dict[str, dict[str, Any]]:
-    """Charge en une requête la map `{dossier_etude_id: {id, nom, nom_fichier, mime_type}}`."""
+def documents_bpe_par_dossier(dossiers_ids: list[UUID]) -> dict[str, list[dict[str, Any]]]:
+    """Charge en une requête la map `{dossier_etude_id: [pieces_bpe]}`."""
     if not dossiers_ids:
         return {}
     liaisons = (
@@ -62,16 +66,27 @@ def documents_bpe_par_dossier(dossiers_ids: list[UUID]) -> dict[str, dict[str, A
         )
         .select_related("document")
         .prefetch_related("document__versions")
+        .order_by("-document__est_reference", "cree_le")
     )
-    resultat: dict[str, dict[str, Any]] = {}
+    par_dossier: dict[str, list[tuple[bool, dict[str, Any]]]] = {}
     for liaison in liaisons:
         doc = liaison.document
         versions = list(doc.versions.all())
         active = next((v for v in versions if v.est_active), versions[0] if versions else None)
-        resultat[str(liaison.objet_id)] = {
+        entree = {
             "id": str(doc.pk),
+            "document_id": str(doc.pk),
+            "version_id": str(active.pk) if active else None,
             "nom": doc.nom,
             "nom_fichier": active.nom_fichier_affiche if active else doc.nom,
             "mime_type": active.mime_type if active else "",
+            "taille": active.taille if active else 0,
+            "depose_le": active.cree_le.isoformat() if active and active.cree_le else None,
         }
+        par_dossier.setdefault(str(liaison.objet_id), []).append((bool(doc.est_reference), entree))
+
+    resultat: dict[str, list[dict[str, Any]]] = {}
+    for dossier_id, items in par_dossier.items():
+        actifs = [entree for est_ref, entree in items if est_ref]
+        resultat[dossier_id] = actifs
     return resultat

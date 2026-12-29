@@ -24,7 +24,7 @@ from apps.core.enums import (
     TypeSourceLiaison,
 )
 from apps.core.exceptions import ErreurMetier
-from apps.etudes.models import DossierEtude, VisaEtude
+from apps.etudes.models import DossierEtude, PieceEtude, VisaEtude
 from apps.etudes.services.notifications import (
     notifier_etape_moe,
     notifier_refus_etude,
@@ -37,13 +37,52 @@ from apps.projets.models import Element, ModeMesure
 from apps.projets.services.machine_etats import verifier_statut_projet_pour_ecriture
 
 __all__ = [
+    "MAX_FICHIERS_DEPOT_ETUDE",
     "cloturer_elements_etude",
     "deposer_justificatif_ged",
     "enregistrer_visa_etude",
     "epingler_plan_bpe_ged",
+    "fusionner_fichiers_etude",
     "lever_reserves_etude",
+    "nom_piece_etude_ged",
     "rouvrir_elements_etude",
 ]
+
+MAX_FICHIERS_DEPOT_ETUDE = 20
+
+
+def fusionner_fichiers_etude(
+    *,
+    fichier=None,
+    fichiers=None,
+    champ: str = "fichiers",
+) -> list:
+    """Fusionne un éventuel champ fichier unique et une liste de fichiers (plafond 20)."""
+    liste = [f for f in (fichiers or []) if f is not None]
+    if fichier is not None and fichier not in liste:
+        liste.insert(0, fichier)
+    if len(liste) > MAX_FICHIERS_DEPOT_ETUDE:
+        raise ValidationError(
+            {
+                champ: _(
+                    "Vous pouvez joindre au maximum "
+                    f"{MAX_FICHIERS_DEPOT_ETUDE} fichiers à la fois."
+                )
+            }
+        )
+    return liste
+
+
+def nom_piece_etude_ged(prefixe: str, fichier, *, multiple: bool) -> str:
+    """Construit un titre lisible en GED pour une pièce (suffixe du nom de fichier si multiple)."""
+    base = prefixe.strip()
+    if not multiple:
+        return base[:255]
+    nom_brut = getattr(fichier, "name", "") or ""
+    stem = Path(nom_brut).stem.strip() or nom_brut.strip()
+    if not stem:
+        return base[:255]
+    return f"{base} — {stem}"[:255]
 
 
 def _tracer(action: str, dossier: DossierEtude, utilisateur, details: dict) -> None:
@@ -86,25 +125,36 @@ def deposer_justificatif_ged(
     return document
 
 
-def _resoudre_document_justificatif(
+def _resoudre_documents_justificatifs(
     *,
     dossier: DossierEtude,
     fichier=None,
+    fichiers=None,
     document_id=None,
     nom: str,
     description: str,
     auteur,
     request=None,
-) -> Document | None:
-    if fichier is not None:
-        return deposer_justificatif_ged(
-            projet=dossier.projet,
-            fichier=fichier,
-            nom=nom,
-            description=description,
-            auteur=auteur,
-            request=request,
-        )
+    champ: str = "justificatifs_fichiers",
+) -> list[Document]:
+    liste_fichiers = fusionner_fichiers_etude(
+        fichier=fichier,
+        fichiers=fichiers,
+        champ=champ,
+    )
+    if liste_fichiers:
+        multiple = len(liste_fichiers) > 1
+        return [
+            deposer_justificatif_ged(
+                projet=dossier.projet,
+                fichier=f,
+                nom=nom_piece_etude_ged(nom, f, multiple=multiple),
+                description=description,
+                auteur=auteur,
+                request=request,
+            )
+            for f in liste_fichiers
+        ]
     if document_id:
         doc = Document.objects.filter(pk=document_id, projet=dossier.projet).first()
         if doc is None:
@@ -115,8 +165,8 @@ def _resoudre_document_justificatif(
                     )
                 }
             )
-        return doc
-    return None
+        return [doc]
+    return []
 
 
 def _desepingler_bpe_existant(dossier: DossierEtude) -> None:
@@ -132,81 +182,132 @@ def _desepingler_bpe_existant(dossier: DossierEtude) -> None:
             doc.save(update_fields=["est_reference", "modifie_le"])
 
 
-@transaction.atomic
-def epingler_plan_bpe_ged(dossier: DossierEtude, *, auteur, request=None) -> Document | None:
-    """Épingle automatiquement la version validée « Bon pour exécution » dans GED `PLANS`."""
-    source_doc = dossier.document_courant or dossier.justificatif_moa_document
-    if source_doc is None:
-        return None
-    version_source = source_doc.derniere_version
-    if version_source is None or not version_source.fichier:
-        return None
+def _sources_bpe_du_dossier(dossier: DossierEtude) -> list[tuple[Document, object]]:
+    """Retourne les couples `(document, version)` de la version courante à épingler en BPE."""
+    pieces_livrables = list(
+        PieceEtude.objects.filter(
+            dossier=dossier,
+            role=PieceEtude.RolePiece.LIVRABLE,
+            numero_version=dossier.numero_version_courante,
+        )
+        .select_related("document", "version_document")
+        .order_by("ordre", "cree_le")
+    )
+    if not pieces_livrables:
+        pieces_livrables = list(
+            PieceEtude.objects.filter(
+                dossier=dossier,
+                role=PieceEtude.RolePiece.JUSTIFICATIF_MOA,
+            )
+            .select_related("document", "version_document")
+            .order_by("ordre", "cree_le")
+        )
 
-    nom_bpe = f"{dossier.reference} — {dossier.titre} (BPE)"[:255]
+    sources: list[tuple[Document, object]] = []
+    vus: set = set()
+    for piece in pieces_livrables:
+        doc = piece.document
+        if doc is None or doc.supprime_le is not None or doc.pk in vus:
+            continue
+        ver = piece.version_document or doc.derniere_version
+        if ver is not None and ver.fichier:
+            sources.append((doc, ver))
+            vus.add(doc.pk)
+
+    if sources:
+        return sources
+
+    source_doc = dossier.document_courant or dossier.justificatif_moa_document
+    if source_doc is not None and source_doc.supprime_le is None:
+        ver = source_doc.derniere_version
+        if ver is not None and ver.fichier:
+            return [(source_doc, ver)]
+    return []
+
+
+@transaction.atomic
+def epingler_plan_bpe_ged(dossier: DossierEtude, *, auteur, request=None) -> list[Document]:
+    """Épingle automatiquement toutes les pièces de la version validée BPE dans GED `PLANS`."""
+    sources = _sources_bpe_du_dossier(dossier)
+    if not sources:
+        return []
+
+    _desepingler_bpe_existant(dossier)
+
+    liaisons_existantes = list(
+        LiaisonDocument.objects.filter(
+            type_source=TypeSourceLiaison.ETUDE_BPE,
+            objet_id=dossier.pk,
+            document__supprime_le__isnull=True,
+        ).select_related("document")
+    )
+    premier_element = dossier.elements.filter(est_actif=True).first()
     commentaire = (
         f"Plan validé Bon pour exécution (version v{dossier.numero_version_courante}, "
         f"dossier {dossier.reference})."
     )
-    description = (
-        f"Document de référence épinglé automatiquement depuis le dossier d'étude "
-        f"{dossier.reference} (source GED : {source_doc.pk})."
-    )
-    premier_element = dossier.elements.filter(est_actif=True).first()
-    nom_fichier = (
-        version_source.nom_fichier_affiche
-        or Path(version_source.fichier.name).name
-        or f"{dossier.reference}.pdf"
-    )
+    multiple = len(sources) > 1
+    epingles: list[Document] = []
 
-    liaison_existante = (
-        LiaisonDocument.objects.filter(
-            type_source=TypeSourceLiaison.ETUDE_BPE,
-            objet_id=dossier.pk,
+    for source_doc, version_source in sources:
+        nom_fichier = (
+            version_source.nom_fichier_affiche
+            or Path(version_source.fichier.name).name
+            or f"{dossier.reference}.pdf"
         )
-        .select_related("document")
-        .first()
-    )
+        if multiple:
+            stem = Path(nom_fichier).stem.strip() or source_doc.nom
+            nom_bpe = f"{dossier.reference} — {stem} (BPE)"[:255]
+        else:
+            nom_bpe = f"{dossier.reference} — {dossier.titre} (BPE)"[:255]
+        description = (
+            f"Document de référence épinglé automatiquement depuis le dossier d'étude "
+            f"{dossier.reference} (source GED : {source_doc.pk})."
+        )
 
-    with version_source.fichier.open("rb") as flux:
-        fichier_copie = File(flux, name=nom_fichier)
-        if liaison_existante is not None and liaison_existante.document.supprime_le is None:
-            doc_bpe = liaison_existante.document
-            ajouter_version(
-                document=doc_bpe,
+        with version_source.fichier.open("rb") as flux:
+            fichier_copie = File(flux, name=nom_fichier)
+            if not multiple and len(liaisons_existantes) == 1:
+                doc_bpe = liaisons_existantes[0].document
+                ajouter_version(
+                    document=doc_bpe,
+                    fichier=fichier_copie,
+                    auteur=auteur,
+                    commentaire=commentaire,
+                    est_reference=True,
+                    est_appel_systeme=True,
+                    exiger_commentaire=False,
+                    request=request,
+                )
+                doc_bpe.nom = nom_bpe
+                doc_bpe.description = description
+                doc_bpe.est_reference = True
+                doc_bpe.save(update_fields=["nom", "description", "est_reference", "modifie_le"])
+                epingles.append(doc_bpe)
+                continue
+
+            doc_bpe, _version_bpe = deposer_document(
+                projet=dossier.projet,
+                categorie=CategorieDocument.PLANS,
+                nom=nom_bpe,
                 fichier=fichier_copie,
-                auteur=auteur,
+                createur=auteur,
+                description=description,
                 commentaire=commentaire,
+                element_id=premier_element.pk if premier_element else None,
                 est_reference=True,
-                est_appel_systeme=True,
-                exiger_commentaire=False,
                 request=request,
             )
-            doc_bpe.nom = nom_bpe
-            doc_bpe.description = description
-            doc_bpe.est_reference = True
-            doc_bpe.save(update_fields=["nom", "description", "est_reference", "modifie_le"])
-            return doc_bpe
+            doc_bpe.est_automatique = True
+            doc_bpe.save(update_fields=["est_automatique", "modifie_le"])
+            LiaisonDocument.objects.get_or_create(
+                document=doc_bpe,
+                type_source=TypeSourceLiaison.ETUDE_BPE,
+                objet_id=dossier.pk,
+            )
+            epingles.append(doc_bpe)
 
-        doc_bpe, _version_bpe = deposer_document(
-            projet=dossier.projet,
-            categorie=CategorieDocument.PLANS,
-            nom=nom_bpe,
-            fichier=fichier_copie,
-            createur=auteur,
-            description=description,
-            commentaire=commentaire,
-            element_id=premier_element.pk if premier_element else None,
-            est_reference=True,
-            request=request,
-        )
-        doc_bpe.est_automatique = True
-        doc_bpe.save(update_fields=["est_automatique", "modifie_le"])
-        LiaisonDocument.objects.create(
-            document=doc_bpe,
-            type_source=TypeSourceLiaison.ETUDE_BPE,
-            objet_id=dossier.pk,
-        )
-        return doc_bpe
+    return epingles
 
 
 def _feuilles_etudes_du_dossier(dossier: DossierEtude) -> list[Element]:
@@ -405,6 +506,7 @@ def enregistrer_visa_etude(
     date_decision: date,
     commentaire: str = "",
     justificatif_fichier=None,
+    justificatifs_fichiers=None,
     justificatif_document_id=None,
     auteur_nom: str = "",
     est_visa_tiers: bool = False,
@@ -462,20 +564,10 @@ def enregistrer_visa_etude(
         enregistre_par=enregistre_par,
     )
 
-    est_public = dossier.projet.nature_projet == NatureProjet.PUBLIC
-    if est_public and justificatif_fichier is None and not justificatif_document_id:
-        raise ValidationError(
-            {
-                "justificatif": _(
-                    "Sur un marché public, une pièce justificative d'approbation "
-                    "est obligatoire pour enregistrer un visa."
-                )
-            }
-        )
-
-    justificatif_doc = _resoudre_document_justificatif(
+    justificatifs_docs = _resoudre_documents_justificatifs(
         dossier=dossier,
         fichier=justificatif_fichier,
+        fichiers=justificatifs_fichiers,
         document_id=justificatif_document_id,
         nom=f"Justificatif visa {etape} — {dossier.reference} v{dossier.numero_version_courante}",
         description=(
@@ -485,6 +577,17 @@ def enregistrer_visa_etude(
         request=request,
     )
 
+    est_public = dossier.projet.nature_projet == NatureProjet.PUBLIC
+    if est_public and not justificatifs_docs:
+        raise ValidationError(
+            {
+                "justificatif": _(
+                    "Sur un marché public, une pièce justificative d'approbation "
+                    "est obligatoire pour enregistrer un visa."
+                )
+            }
+        )
+
     visa = VisaEtude.objects.create(
         dossier=dossier,
         numero_version=dossier.numero_version_courante,
@@ -492,11 +595,21 @@ def enregistrer_visa_etude(
         avis=avis,
         date_decision=date_decision,
         commentaire=commentaire_propre,
-        justificatif_document=justificatif_doc,
+        justificatif_document=justificatifs_docs[0] if justificatifs_docs else None,
         auteur_utilisateur=None if est_visa_tiers else (auteur_utilisateur or enregistre_par),
         auteur_nom=nom_signataire,
         enregistre_par=enregistre_par,
     )
+    for ordre, doc in enumerate(justificatifs_docs):
+        PieceEtude.objects.create(
+            dossier=dossier,
+            role=PieceEtude.RolePiece.JUSTIFICATIF_VISA,
+            numero_version=dossier.numero_version_courante,
+            ordre=ordre,
+            document=doc,
+            visa=visa,
+            cree_par=enregistre_par,
+        )
 
     maintenant = timezone.now()
     if avis == AvisVisaEtude.REFUSE:
@@ -584,6 +697,7 @@ def lever_reserves_etude(
     date_decision: date,
     commentaire: str,
     justificatif_fichier=None,
+    justificatifs_fichiers=None,
     justificatif_document_id=None,
     auteur_nom: str = "",
     est_visa_tiers: bool = False,
@@ -644,20 +758,10 @@ def lever_reserves_etude(
         enregistre_par=enregistre_par,
     )
 
-    est_public = dossier.projet.nature_projet == NatureProjet.PUBLIC
-    if est_public and justificatif_fichier is None and not justificatif_document_id:
-        raise ValidationError(
-            {
-                "justificatif": _(
-                    "Sur un marché public, une pièce justificative est obligatoire "
-                    "pour confirmer la levée des réserves."
-                )
-            }
-        )
-
-    justificatif_doc = _resoudre_document_justificatif(
+    justificatifs_docs = _resoudre_documents_justificatifs(
         dossier=dossier,
         fichier=justificatif_fichier,
+        fichiers=justificatifs_fichiers,
         document_id=justificatif_document_id,
         nom=(
             f"Levée des réserves {etape} — {dossier.reference} "
@@ -670,6 +774,17 @@ def lever_reserves_etude(
         request=request,
     )
 
+    est_public = dossier.projet.nature_projet == NatureProjet.PUBLIC
+    if est_public and not justificatifs_docs:
+        raise ValidationError(
+            {
+                "justificatif": _(
+                    "Sur un marché public, une pièce justificative est obligatoire "
+                    "pour confirmer la levée des réserves."
+                )
+            }
+        )
+
     visa_levee = VisaEtude.objects.create(
         dossier=dossier,
         numero_version=dossier.numero_version_courante,
@@ -677,11 +792,21 @@ def lever_reserves_etude(
         avis=AvisVisaEtude.LEVEE_RESERVES,
         date_decision=date_decision,
         commentaire=commentaire_propre,
-        justificatif_document=justificatif_doc,
+        justificatif_document=justificatifs_docs[0] if justificatifs_docs else None,
         auteur_utilisateur=None if est_visa_tiers else (auteur_utilisateur or enregistre_par),
         auteur_nom=nom_signataire,
         enregistre_par=enregistre_par,
     )
+    for ordre, doc in enumerate(justificatifs_docs):
+        PieceEtude.objects.create(
+            dossier=dossier,
+            role=PieceEtude.RolePiece.JUSTIFICATIF_VISA,
+            numero_version=dossier.numero_version_courante,
+            ordre=ordre,
+            document=doc,
+            visa=visa_levee,
+            cree_par=enregistre_par,
+        )
 
     if etape == EtapeEtude.NORMALISATION:
         dossier.etape_courante = EtapeEtude.MOE

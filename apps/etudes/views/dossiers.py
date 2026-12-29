@@ -101,6 +101,19 @@ def _extraire_donnees_multipart(request) -> dict:
                 if len(valeurs) == 1 and "," in str(valeurs[0]):
                     valeurs = [x.strip() for x in str(valeurs[0]).split(",") if x.strip()]
                 donnees.setlist(cle, valeurs)
+    if (
+        hasattr(request, "FILES")
+        and hasattr(request.FILES, "getlist")
+        and hasattr(donnees, "setlist")
+    ):
+        for cle_fichiers in (
+            "fichiers",
+            "justificatifs_moa_fichiers",
+            "justificatifs_fichiers",
+            "accords_moa_fichiers",
+        ):
+            if cle_fichiers in request.FILES:
+                donnees.setlist(cle_fichiers, request.FILES.getlist(cle_fichiers))
     return donnees
 
 
@@ -255,11 +268,12 @@ class DossierEtudeVersionView(APIView):
         dossier = obtenir_dossier_etude(projet, pk)
         if dossier is None:
             raise NotFound(_("Dossier d'étude introuvable."))
-        entree = DepotVersionEtudeSerializer(data=request.data)
+        entree = DepotVersionEtudeSerializer(data=_extraire_donnees_multipart(request))
         entree.is_valid(raise_exception=True)
         deposer_version_etude(
             dossier,
-            fichier=entree.validated_data["fichier"],
+            fichier=entree.validated_data.get("fichier"),
+            fichiers=entree.validated_data.get("fichiers"),
             commentaire=entree.validated_data["commentaire"],
             auteur=request.user,
             request=request,
@@ -288,7 +302,7 @@ class DossierEtudeVisaView(APIView):
         if dossier is None:
             raise NotFound(_("Dossier d'étude introuvable."))
 
-        entree = VisaEtudeCreationSerializer(data=request.data)
+        entree = VisaEtudeCreationSerializer(data=_extraire_donnees_multipart(request))
         entree.is_valid(raise_exception=True)
         donnees = entree.validated_data
         etape = donnees["etape"]
@@ -308,6 +322,7 @@ class DossierEtudeVisaView(APIView):
             date_decision=donnees["date_decision"],
             commentaire=donnees["commentaire"],
             justificatif_fichier=donnees["justificatif_fichier"],
+            justificatifs_fichiers=donnees["justificatifs_fichiers"],
             justificatif_document_id=donnees["justificatif_document_id"],
             auteur_nom=donnees["auteur_nom"],
             est_visa_tiers=donnees["est_visa_tiers"],
@@ -345,7 +360,7 @@ class DossierEtudeLeverReservesView(APIView):
         if dossier is None:
             raise NotFound(_("Dossier d'étude introuvable."))
 
-        entree = LeveeReservesEtudeSerializer(data=request.data)
+        entree = LeveeReservesEtudeSerializer(data=_extraire_donnees_multipart(request))
         entree.is_valid(raise_exception=True)
         donnees = entree.validated_data
 
@@ -363,6 +378,7 @@ class DossierEtudeLeverReservesView(APIView):
             date_decision=donnees["date_decision"],
             commentaire=donnees["commentaire"],
             justificatif_fichier=donnees["justificatif_fichier"],
+            justificatifs_fichiers=donnees["justificatifs_fichiers"],
             justificatif_document_id=donnees["justificatif_document_id"],
             auteur_nom=donnees["auteur_nom"],
             est_visa_tiers=donnees["est_visa_tiers"],
@@ -398,12 +414,13 @@ class DossierEtudeDerogationView(APIView):
         dossier = obtenir_dossier_etude(projet, pk)
         if dossier is None:
             raise NotFound(_("Dossier d'étude introuvable."))
-        entree = DerogationEtudeCreationSerializer(data=request.data)
+        entree = DerogationEtudeCreationSerializer(data=_extraire_donnees_multipart(request))
         entree.is_valid(raise_exception=True)
         derogation = accorder_derogation_etude(
             dossier,
             motif=entree.validated_data["motif"],
             accord_moa_fichier=entree.validated_data["accord_moa_fichier"],
+            accords_moa_fichiers=entree.validated_data["accords_moa_fichiers"],
             accord_moa_document_id=entree.validated_data["accord_moa_document_id"],
             accorde_par=request.user,
             request=request,
@@ -493,6 +510,9 @@ class DossierEtudeFichierView(APIView):
             documents_autorises.add(str(dossier.document_courant_id))
         if dossier.justificatif_moa_document_id:
             documents_autorises.add(str(dossier.justificatif_moa_document_id))
+        for piece in dossier.pieces.all():
+            if piece.supprime_le is None and piece.document_id:
+                documents_autorises.add(str(piece.document_id))
         for visa in dossier.visas.all():
             if visa.justificatif_document_id:
                 documents_autorises.add(str(visa.justificatif_document_id))

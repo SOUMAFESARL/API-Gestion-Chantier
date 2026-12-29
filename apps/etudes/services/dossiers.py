@@ -20,7 +20,7 @@ from apps.core.enums import (
     StatutDossierEtude,
 )
 from apps.core.exceptions import ErreurConflit, ErreurMetier
-from apps.etudes.models import DossierEtude
+from apps.etudes.models import DossierEtude, PieceEtude
 from apps.etudes.services.delais import DELAI_INSTRUCTION_DEFAUT_JOURS
 from apps.etudes.services.derogations import cloturer_derogations_sur_bpe
 from apps.etudes.services.notifications import (
@@ -32,10 +32,12 @@ from apps.etudes.services.visas import (
     cloturer_elements_etude,
     deposer_justificatif_ged,
     epingler_plan_bpe_ged,
+    fusionner_fichiers_etude,
+    nom_piece_etude_ged,
     rouvrir_elements_etude,
 )
 from apps.ged.models import Document
-from apps.ged.services.documents import ajouter_version, deposer_document
+from apps.ged.services.documents import deposer_document
 from apps.projets.models import Element, Projet
 from apps.projets.services.machine_etats import verifier_statut_projet_pour_ecriture
 from apps.tiers.models import Tiers
@@ -158,6 +160,39 @@ def _valider_tiers_bet(tiers_bet_id) -> Tiers | None:
     return tiers
 
 
+def _assurer_pieces_historiques_livrable(dossier: DossierEtude) -> None:
+    """Rétro-remplit `PieceEtude` pour les dossiers créés avant le support multi-fichiers."""
+    if not dossier.document_courant_id:
+        return
+    if dossier.pieces.filter(role=PieceEtude.RolePiece.LIVRABLE).exists():
+        return
+    doc = dossier.document_courant
+    if doc is None:
+        return
+    versions = list(doc.versions.order_by("numero_version"))
+    if not versions:
+        PieceEtude.objects.create(
+            dossier=dossier,
+            role=PieceEtude.RolePiece.LIVRABLE,
+            numero_version=max(1, dossier.numero_version_courante or 1),
+            ordre=0,
+            document=doc,
+        )
+        return
+    for ver in versions:
+        piece = PieceEtude.objects.create(
+            dossier=dossier,
+            role=PieceEtude.RolePiece.LIVRABLE,
+            numero_version=ver.numero_version,
+            ordre=0,
+            document=doc,
+            version_document=ver,
+            commentaire=(ver.commentaire or "")[:500],
+        )
+        if ver.cree_le:
+            PieceEtude.objects.filter(pk=piece.pk).update(depose_le=ver.cree_le)
+
+
 @transaction.atomic
 def creer_dossier_etude(
     projet: Projet,
@@ -169,17 +204,19 @@ def creer_dossier_etude(
     portee_verrou: str = PorteeVerrouEtude.CIBLEE,
     fournie_par_moa: bool = False,
     justificatif_moa_fichier=None,
+    justificatifs_moa_fichiers=None,
     justificatif_moa_document_id=None,
     tiers_bet_id=None,
     cout_prestataire_centimes: int | None = None,
     delai_instruction_jours: int = DELAI_INSTRUCTION_DEFAUT_JOURS,
     fichier=None,
+    fichiers=None,
     commentaire_depot: str = "",
     date_validation_moa: date | None = None,
     auteur=None,
     request=None,
 ) -> DossierEtude:
-    """Crée un dossier d'étude technique (avec dépôt initial ou statut Fournies MOA)."""
+    """Crée un dossier d'étude (dépôt initial multi-fichiers ou statut Fournies MOA)."""
     verifier_statut_projet_pour_ecriture(projet)
     Projet.objects.select_for_update().get(pk=projet.pk)
 
@@ -190,15 +227,26 @@ def creer_dossier_etude(
     tiers_bet = _valider_tiers_bet(tiers_bet_id)
     delai_propre = max(1, min(365, int(delai_instruction_jours or DELAI_INSTRUCTION_DEFAUT_JOURS)))
 
+    liste_livrables = fusionner_fichiers_etude(
+        fichier=fichier,
+        fichiers=fichiers,
+        champ="fichiers",
+    )
+    liste_moa = fusionner_fichiers_etude(
+        fichier=justificatif_moa_fichier,
+        fichiers=justificatifs_moa_fichiers,
+        champ="justificatifs_moa_fichiers",
+    )
+
     ref_finale = (reference or "").strip() or generer_reference_etude(projet)
 
-    doc_justif_moa = None
+    docs_justif_moa: list[Document] = []
     if fournie_par_moa:
         if (
             projet.nature_projet == NatureProjet.PUBLIC
-            and justificatif_moa_fichier is None
+            and not liste_moa
             and not justificatif_moa_document_id
-            and fichier is None
+            and not liste_livrables
         ):
             raise ValidationError(
                 {
@@ -208,15 +256,23 @@ def creer_dossier_etude(
                     )
                 }
             )
-        if justificatif_moa_fichier is not None:
-            doc_justif_moa = deposer_justificatif_ged(
-                projet=projet,
-                fichier=justificatif_moa_fichier,
-                nom=f"{ref_finale} — Justificatif MOA",
-                description=f"Étude fournie et validée par le MOA ({titre}).",
-                auteur=auteur,
-                request=request,
-            )
+        if liste_moa:
+            multiple_moa = len(liste_moa) > 1
+            for f_moa in liste_moa:
+                docs_justif_moa.append(
+                    deposer_justificatif_ged(
+                        projet=projet,
+                        fichier=f_moa,
+                        nom=nom_piece_etude_ged(
+                            f"{ref_finale} — Justificatif MOA",
+                            f_moa,
+                            multiple=multiple_moa,
+                        ),
+                        description=f"Étude fournie et validée par le MOA ({titre}).",
+                        auteur=auteur,
+                        request=request,
+                    )
+                )
         elif justificatif_moa_document_id:
             doc_justif_moa = Document.objects.filter(
                 pk=justificatif_moa_document_id, projet=projet
@@ -229,6 +285,7 @@ def creer_dossier_etude(
                         )
                     }
                 )
+            docs_justif_moa.append(doc_justif_moa)
 
     dossier = DossierEtude(
         projet=projet,
@@ -236,7 +293,7 @@ def creer_dossier_etude(
         titre=titre.strip(),
         portee_verrou=portee_verrou,
         fournie_par_moa=bool(fournie_par_moa),
-        justificatif_moa_document=doc_justif_moa,
+        justificatif_moa_document=docs_justif_moa[0] if docs_justif_moa else None,
         tiers_bet=tiers_bet,
         cout_prestataire_centimes=cout_prestataire_centimes,
         delai_instruction_jours=delai_propre,
@@ -261,22 +318,52 @@ def creer_dossier_etude(
     if elements_travaux:
         dossier.elements_travaux_verrouilles.set(elements_travaux)
 
-    maintenant = timezone.now()
-    if fichier is not None:
-        doc_courant, _ver = deposer_document(
-            projet=projet,
-            categorie=CategorieDocument.ETUDES_VISAS,
-            nom=f"{ref_finale} — {titre.strip()}"[:255],
-            fichier=fichier,
-            createur=auteur,
-            description=f"Dossier d'étude technique {ref_finale}.",
-            commentaire=commentaire_depot.strip() or "Dépôt initial v1",
-            element_id=elements[0].pk if elements else None,
-            request=request,
+    for ordre, doc_moa in enumerate(docs_justif_moa):
+        PieceEtude.objects.create(
+            dossier=dossier,
+            role=PieceEtude.RolePiece.JUSTIFICATIF_MOA,
+            numero_version=1,
+            ordre=ordre,
+            document=doc_moa,
+            cree_par=auteur,
         )
-        doc_courant.est_automatique = True
-        doc_courant.save(update_fields=["est_automatique", "modifie_le"])
-        dossier.document_courant = doc_courant
+
+    maintenant = timezone.now()
+    if liste_livrables:
+        multiple_livrables = len(liste_livrables) > 1
+        commentaire_propre = commentaire_depot.strip() or "Dépôt initial v1"
+        premier_doc = None
+        for ordre, f_livrable in enumerate(liste_livrables):
+            doc_livrable, ver_livrable = deposer_document(
+                projet=projet,
+                categorie=CategorieDocument.ETUDES_VISAS,
+                nom=nom_piece_etude_ged(
+                    f"{ref_finale} — {titre.strip()}",
+                    f_livrable,
+                    multiple=multiple_livrables,
+                ),
+                fichier=f_livrable,
+                createur=auteur,
+                description=f"Dossier d'étude technique {ref_finale}.",
+                commentaire=commentaire_propre,
+                element_id=elements[0].pk if elements else None,
+                request=request,
+            )
+            doc_livrable.est_automatique = True
+            doc_livrable.save(update_fields=["est_automatique", "modifie_le"])
+            PieceEtude.objects.create(
+                dossier=dossier,
+                role=PieceEtude.RolePiece.LIVRABLE,
+                numero_version=1,
+                ordre=ordre,
+                document=doc_livrable,
+                version_document=ver_livrable,
+                commentaire=commentaire_propre[:500],
+                cree_par=auteur,
+            )
+            if premier_doc is None:
+                premier_doc = doc_livrable
+        dossier.document_courant = premier_doc
         dossier.numero_version_courante = 1
         dossier.depose_le = maintenant
 
@@ -304,7 +391,7 @@ def creer_dossier_etude(
         cloturer_elements_etude(dossier, date_cloture=date_val)
         cloturer_derogations_sur_bpe(dossier, auteur=auteur)
         notifier_validation_bpe(dossier, auteur=auteur)
-    elif fichier is not None:
+    elif liste_livrables:
         dossier.statut = StatutDossierEtude.EN_COURS_VISAS
         dossier.etape_courante = EtapeEtude.NORMALISATION
         dossier.etape_entree_le = maintenant
@@ -331,6 +418,8 @@ def creer_dossier_etude(
             "portee_verrou": dossier.portee_verrou,
             "fournie_par_moa": dossier.fournie_par_moa,
             "delai_instruction_jours": dossier.delai_instruction_jours,
+            "nb_fichiers_livrables": len(liste_livrables),
+            "nb_justificatifs_moa": len(docs_justif_moa),
         },
     )
     return dossier
@@ -372,7 +461,9 @@ def modifier_dossier_etude(
         dossier.save(update_fields=list(dict.fromkeys(champs)))
 
     if "elements_ids" in donnees:
-        elements = _valider_elements_etude(dossier.projet, donnees["elements_ids"], obligatoire=True)
+        elements = _valider_elements_etude(
+            dossier.projet, donnees["elements_ids"], obligatoire=True
+        )
         dossier.elements.set(elements)
         if dossier.statut in (StatutDossierEtude.VALIDEE_BPE, StatutDossierEtude.FOURNIE_MOA):
             cloturer_elements_etude(
@@ -417,12 +508,13 @@ def supprimer_dossier_etude(dossier: DossierEtude, *, auteur=None) -> None:
 def deposer_version_etude(
     dossier: DossierEtude,
     *,
-    fichier,
+    fichier=None,
+    fichiers=None,
     commentaire: str = "",
     auteur=None,
     request=None,
 ) -> DossierEtude:
-    """Dépose une nouvelle révision (.pdf/.dwg), remet les visas à zéro et rouvre si post-BPE."""
+    """Dépose une révision (.pdf/.dwg, 1 à 20 fichiers), reset visas et rouvre si post-BPE."""
     verifier_statut_projet_pour_ecriture(dossier.projet)
     dossier = DossierEtude.objects.select_for_update().select_related("projet").get(pk=dossier.pk)
 
@@ -431,41 +523,63 @@ def deposer_version_etude(
             _("Une étude fournie directement par le MOA ne suit pas le dépôt de versions interne.")
         )
 
-    etait_validee_bpe = dossier.statut == StatutDossierEtude.VALIDEE_BPE
-    nouveau_numero = dossier.numero_version_courante + 1
-    commentaire_final = (commentaire or "").strip() or f"Révision v{nouveau_numero}"
+    liste_fichiers = fusionner_fichiers_etude(
+        fichier=fichier,
+        fichiers=fichiers,
+        champ="fichiers",
+    )
+    if not liste_fichiers:
+        raise ValidationError({"fichiers": _("Sélectionnez au moins un fichier (.pdf ou .dwg).")})
 
-    if dossier.document_courant is None:
-        premier_el = dossier.elements.filter(est_actif=True).first()
-        doc_courant, _ver = deposer_document(
+    etait_validee_bpe = dossier.statut == StatutDossierEtude.VALIDEE_BPE
+    _assurer_pieces_historiques_livrable(dossier)
+
+    if dossier.document_courant_id is None and dossier.numero_version_courante == 0:
+        nouveau_numero = 1
+    else:
+        nouveau_numero = dossier.numero_version_courante + 1
+        # L'ancienne version BPE n'est plus la référence tant que la nouvelle n'est pas validée.
+        _desepingler_bpe_existant(dossier)
+
+    commentaire_final = (commentaire or "").strip() or f"Révision v{nouveau_numero}"
+    premier_el = dossier.elements.filter(est_actif=True).first()
+    multiple = len(liste_fichiers) > 1
+    prefixe_doc = (
+        f"{dossier.reference} (v{nouveau_numero}) — {dossier.titre}"
+        if nouveau_numero > 1
+        else f"{dossier.reference} — {dossier.titre}"
+    )
+
+    premier_doc = None
+    for ordre, f_ver in enumerate(liste_fichiers):
+        doc_ver, ver_ged = deposer_document(
             projet=dossier.projet,
             categorie=CategorieDocument.ETUDES_VISAS,
-            nom=f"{dossier.reference} — {dossier.titre}"[:255],
-            fichier=fichier,
+            nom=nom_piece_etude_ged(prefixe_doc, f_ver, multiple=multiple),
+            fichier=f_ver,
             createur=auteur,
-            description=f"Dossier d'étude technique {dossier.reference}.",
+            description=f"Dossier d'étude technique {dossier.reference} (v{nouveau_numero}).",
             commentaire=commentaire_final,
             element_id=premier_el.pk if premier_el else None,
             request=request,
         )
-        doc_courant.est_automatique = True
-        doc_courant.save(update_fields=["est_automatique", "modifie_le"])
-        dossier.document_courant = doc_courant
-        nouveau_numero = 1
-    else:
-        ajouter_version(
-            document=dossier.document_courant,
-            fichier=fichier,
-            auteur=auteur,
-            commentaire=commentaire_final,
-            est_appel_systeme=True,
-            exiger_commentaire=False,
-            request=request,
+        doc_ver.est_automatique = True
+        doc_ver.save(update_fields=["est_automatique", "modifie_le"])
+        PieceEtude.objects.create(
+            dossier=dossier,
+            role=PieceEtude.RolePiece.LIVRABLE,
+            numero_version=nouveau_numero,
+            ordre=ordre,
+            document=doc_ver,
+            version_document=ver_ged,
+            commentaire=commentaire_final[:500],
+            cree_par=auteur,
         )
-        # L'ancienne version BPE n'est plus la référence tant que la nouvelle n'est pas validée.
-        _desepingler_bpe_existant(dossier)
+        if premier_doc is None:
+            premier_doc = doc_ver
 
     maintenant = timezone.now()
+    dossier.document_courant = premier_doc
     dossier.numero_version_courante = nouveau_numero
     dossier.depose_le = maintenant
     dossier.etape_entree_le = maintenant
@@ -503,6 +617,7 @@ def deposer_version_etude(
         {
             "evenement": "nouvelle_version",
             "numero_version": nouveau_numero,
+            "nb_fichiers": len(liste_fichiers),
             "commentaire": commentaire_final,
             "post_bpe_reouverture": etait_validee_bpe,
         },

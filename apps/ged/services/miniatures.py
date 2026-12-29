@@ -50,12 +50,23 @@ def est_apercu_inline_autorise(version) -> bool:
     return Path(nom).suffix.lower() in EXTENSIONS_APERCU_INLINE
 
 
+MIMES_IMAGES_MINIATURE: frozenset[str] = frozenset(
+    {
+        "image/jpeg",
+        "image/jpg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+    }
+)
+
+
 def est_version_image(version) -> bool:
     """Vérifie si une version GED correspond à une image exploitable en miniature."""
     if version is None or not getattr(version, "fichier", None):
         return False
     mime = (getattr(version, "mime_type", "") or "").strip().lower()
-    if mime.startswith("image/") and mime != "image/svg+xml":
+    if mime in MIMES_IMAGES_MINIATURE:
         return True
     nom = getattr(version, "nom_fichier_affiche", "") or getattr(version.fichier, "name", "")
     return Path(nom).suffix.lower() in EXTENSIONS_IMAGES_MINIATURE

@@ -929,3 +929,161 @@ def test_garde_fous_avances_parent_etude_bpe_derogation_double_notifs_et_version
         f"/api/v1/projets/{projet.pk}/etudes/{dossier.pk}/fichiers/{dossier.document_courant_id}/?version_id=pas-un-uuid"
     )
     assert resp_bad_ver.status_code == 404
+
+
+@pytest.mark.django_db
+def test_multi_fichiers_sur_les_6_zones_etudes(entreprise_demo, utilisateur_dg):
+    """Couvre l'importation multi-fichiers sur les 6 zones Études via l'API multipart."""
+    projet = Projet.objects.create(
+        nom="Pont Multi-Fichiers",
+        reference="PRJ-MULTI-01",
+        nature_projet=NatureProjet.PUBLIC,
+        statut=StatutProjet.EN_COURS,
+    )
+    n1, _n2, _n3 = _creer_niveaux_base(projet)
+    tache_etude = Element.objects.create(
+        projet=projet,
+        niveau=n1,
+        libelle="Études d'exécution structure",
+        nature=NatureElement.ETUDE,
+        mode_mesure=ModeMesure.POURCENTAGE,
+    )
+    tache_travaux = Element.objects.create(
+        projet=projet,
+        niveau=n1,
+        libelle="Gros œuvre tablier",
+        nature=NatureElement.TRAVAUX,
+        mode_mesure=ModeMesure.POURCENTAGE,
+    )
+
+    jeton = emettre_jetons(utilisateur_dg)["access"]
+    client = APIClient(HTTP_HOST="localhost")
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {jeton}")
+
+    # 1. Création dossier standard avec 2 livrables.
+    resp_create = client.post(
+        f"/api/v1/projets/{projet.pk}/etudes/",
+        data={
+            "titre": "Plans coffrage et note de calcul",
+            "portee_verrou": PorteeVerrouEtude.CIBLEE,
+            "elements_ids": [str(tache_etude.pk)],
+            "elements_travaux_verrouilles_ids": [str(tache_travaux.pk)],
+            "fichiers": [_pdf("coffrage_v1.pdf"), _pdf("note_calcul_v1.pdf")],
+            "commentaire_depot": "Lot complet v1",
+        },
+        format="multipart",
+    )
+    assert resp_create.status_code == 201, resp_create.data
+    dossier_id = resp_create.data["id"]
+    fichiers_v1 = resp_create.data["version_courante"]["fichiers"]
+    assert len(fichiers_v1) == 2
+    assert {f["nom_fichier"] for f in fichiers_v1} == {"coffrage_v1.pdf", "note_calcul_v1.pdf"}
+
+    # Téléchargement de chacune des 2 pièces.
+    for piece in fichiers_v1:
+        r_dl = client.get(
+            f"/api/v1/projets/{projet.pk}/etudes/{dossier_id}/fichiers/{piece['document_id']}/"
+        )
+        assert r_dl.status_code == 200
+
+    # 2. Création dossier Fournie MOA avec 2 plans + 2 justificatifs MOA.
+    resp_moa = client.post(
+        f"/api/v1/projets/{projet.pk}/etudes/",
+        data={
+            "titre": "Étude géotechnique MOA",
+            "portee_verrou": PorteeVerrouEtude.CIBLEE,
+            "elements_ids": [str(tache_etude.pk)],
+            "fournie_par_moa": "true",
+            "fichiers": [_pdf("geotech_rapport.pdf"), _pdf("geotech_annexes.pdf")],
+            "justificatifs_moa_fichiers": [_pdf("courrier_moa_1.pdf"), _pdf("visa_moa_2.pdf")],
+        },
+        format="multipart",
+    )
+    assert resp_moa.status_code == 201, resp_moa.data
+    assert len(resp_moa.data["justificatifs_moa"]) == 2
+    assert len(resp_moa.data["documents_bpe"]) == 2
+
+    # 3. Visa Normalisation VAO avec 2 justificatifs.
+    resp_vao = client.post(
+        f"/api/v1/projets/{projet.pk}/etudes/{dossier_id}/visas/",
+        data={
+            "etape": EtapeEtude.NORMALISATION,
+            "avis": AvisVisaEtude.VAO,
+            "date_decision": date.today().isoformat(),
+            "commentaire": "Préciser enrobage sur appuis",
+            "justificatifs_fichiers": [_pdf("fiche_vao.pdf"), _pdf("annexe_vao.pdf")],
+        },
+        format="multipart",
+    )
+    assert resp_vao.status_code == 201, resp_vao.data
+    assert len(resp_vao.data["visa"]["justificatifs"]) == 2
+
+    # 4. Dérogation Direction avec 2 accords écrits MOA.
+    resp_derog = client.post(
+        f"/api/v1/projets/{projet.pk}/etudes/{dossier_id}/deroger/",
+        data={
+            "motif": "Autorisation exceptionnelle de démarrage avant levée des réserves mineures.",
+            "accords_moa_fichiers": [_pdf("accord_moa_p1.pdf"), _pdf("accord_moa_p2.pdf")],
+        },
+        format="multipart",
+    )
+    assert resp_derog.status_code == 201, resp_derog.data
+    assert len(resp_derog.data["derogation"]["accords_moa"]) == 2
+    for acc in resp_derog.data["derogation"]["accords_moa"]:
+        r_acc = client.get(
+            f"/api/v1/projets/{projet.pk}/etudes/{dossier_id}/fichiers/{acc['document_id']}/"
+        )
+        assert r_acc.status_code == 200
+
+    # 5. Levée des réserves Normalisation avec 2 justificatifs.
+    resp_levee = client.post(
+        f"/api/v1/projets/{projet.pk}/etudes/{dossier_id}/lever-reserves/",
+        data={
+            "date_decision": date.today().isoformat(),
+            "commentaire": "Réserves d'enrobage levées sur les 2 plans",
+            "justificatifs_fichiers": [_pdf("levee_1.pdf"), _pdf("levee_2.pdf")],
+        },
+        format="multipart",
+    )
+    assert resp_levee.status_code == 201, resp_levee.data
+    assert len(resp_levee.data["visa"]["justificatifs"]) == 2
+
+    # Validation MOE VSO → les 2 livrables v1 passent en BPE dans GED PLANS.
+    resp_moe = client.post(
+        f"/api/v1/projets/{projet.pk}/etudes/{dossier_id}/visas/",
+        data={
+            "etape": EtapeEtude.MOE,
+            "avis": AvisVisaEtude.VSO,
+            "date_decision": date.today().isoformat(),
+            "justificatifs_fichiers": [_pdf("visa_moe_bpe.pdf")],
+        },
+        format="multipart",
+    )
+    assert resp_moe.status_code == 201, resp_moe.data
+    assert len(resp_moe.data["dossier"]["documents_bpe"]) == 2
+
+    # 6. Nouvelle révision v2 avec 3 fichiers : v1 reste conservée et consultable.
+    resp_v2 = client.post(
+        f"/api/v1/projets/{projet.pk}/etudes/{dossier_id}/versions/",
+        data={
+            "fichiers": [
+                _pdf("coffrage_v2.pdf"),
+                _pdf("ferraillage_v2.pdf"),
+                _pdf("note_calcul_v2.pdf"),
+            ],
+            "commentaire": "Mise à jour complète v2",
+        },
+        format="multipart",
+    )
+    assert resp_v2.status_code == 200, resp_v2.data
+    assert resp_v2.data["version_courante"]["numero"] == 2
+    assert len(resp_v2.data["version_courante"]["fichiers"]) == 3
+    assert len(resp_v2.data["versions"]) == 5
+    assert resp_v2.data["documents_bpe"] == []
+
+    # Vérifie que la 2e pièce de v1 reste téléchargeable.
+    doc_v1_second = fichiers_v1[1]["document_id"]
+    r_v1 = client.get(
+        f"/api/v1/projets/{projet.pk}/etudes/{dossier_id}/fichiers/{doc_v1_second}/"
+    )
+    assert r_v1.status_code == 200

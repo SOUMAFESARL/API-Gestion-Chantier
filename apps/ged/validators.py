@@ -45,6 +45,7 @@ EXTENSIONS_COMMUNES: frozenset[str] = frozenset({
     ".jpg",
     ".jpeg",
     ".png",
+    ".webp",
     ".doc",
     ".docx",
     ".xls",
@@ -57,6 +58,7 @@ EXTENSIONS_AUTORISEES: frozenset[str] = EXTENSIONS_COMMUNES | EXTENSIONS_PLANS_U
 MIME_PDF = "application/pdf"
 MIME_JPEG = "image/jpeg"
 MIME_PNG = "image/png"
+MIME_WEBP = "image/webp"
 MIME_DOC = "application/msword"
 MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 MIME_XLS = "application/vnd.ms-excel"
@@ -78,6 +80,7 @@ MIME_TYPES_AUTORISES: frozenset[str] = frozenset({
     MIME_PDF,
     MIME_JPEG,
     MIME_PNG,
+    MIME_WEBP,
     MIME_DOC,
     MIME_DOCX,
     MIME_XLS,
@@ -91,6 +94,7 @@ EXTENSION_MIME_MAPPING: dict[str, set[str]] = {
     ".jpg": {MIME_JPEG},
     ".jpeg": {MIME_JPEG},
     ".png": {MIME_PNG},
+    ".webp": {MIME_WEBP},
     ".doc": {MIME_DOC},
     ".docx": {MIME_DOCX},
     ".xls": {MIME_XLS},
@@ -197,6 +201,10 @@ def detecter_type_mime(fichier: Any) -> str:
     # 3. Signature PNG (\x89PNG\r\n\x1a\n)
     if header.startswith(b"\x89PNG\r\n\x1a\n"):
         return MIME_PNG
+
+    # 3b. Signature WebP (RIFF....WEBP)
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return MIME_WEBP
 
     # 4. Formats OpenXML (DOCX, XLSX) basés sur conteneur ZIP (PK\x03\x04)
     if header.startswith(b"PK\x03\x04"):

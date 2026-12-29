@@ -323,6 +323,9 @@ class EquipeCreationSerializer(serializers.Serializer):
         queryset=Tiers.objects.all(), required=False, allow_null=True, default=None
     )
     membres = MembreCreationSerializer(many=True, required=False, default=list)
+    element_ids = serializers.ListField(
+        child=serializers.UUIDField(), required=False, default=list
+    )
 
 
 class EquipeModificationSerializer(serializers.Serializer):

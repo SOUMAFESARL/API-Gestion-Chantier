@@ -26,12 +26,14 @@ from datetime import date
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
 from apps.catalogue.models.referentiel import cle_comparaison
 from apps.core.exceptions import ErreurConflit, ErreurMetier
 from apps.projets.models import (
     AffectationEquipeElement,
+    Element,
     EquipeChantier,
     MembreEquipeChantier,
     PersonneMainOeuvre,
@@ -157,6 +159,7 @@ def creer_equipe(
     corps_etat: str = "",
     entreprise_partenaire=None,
     membres: list[dict] | None = None,
+    element_ids: list | None = None,
     createur=None,
 ) -> tuple[EquipeChantier, list[dict]]:
     nom = " ".join((nom or "").split())
@@ -176,8 +179,21 @@ def creer_equipe(
     if sum(1 for m in membres or [] if m.get("est_chef")) > 1:
         raise ErreurMetier("Une équipe n'a qu'un seul chef.")
     for donnees in membres or []:
-        _, avert = ajouter_membre(equipe, createur=createur, **donnees)
+        _membre, avert = ajouter_membre(equipe, createur=createur, **donnees)
         avertissements += avert
+    ids_elements = list(dict.fromkeys(eid for eid in (element_ids or []) if eid))
+    if ids_elements:
+        elements_par_id = {
+            e.pk: e for e in Element.objects.filter(projet=projet, pk__in=ids_elements)
+        }
+        for eid in ids_elements:
+            element = elements_par_id.get(eid)
+            if element is None:
+                raise ValidationError(
+                    {"element_ids": _("Une tâche sélectionnée est introuvable sur ce projet.")}
+                )
+            _affectation, avert = affecter_equipe(equipe, element, createur=createur)
+            avertissements += avert
     return equipe, avertissements
 
 

@@ -11,8 +11,8 @@ from apps.accounts.services.authentification import emettre_jetons
 from apps.catalogue.models.referentiel import CategorieReferentiel, ReferentielPlateforme
 from apps.chantier.services.hors_ligne import listes as listes_hors_ligne
 from apps.core.contexte import contexte_entreprise
-from apps.core.enums import RoleGlobal, RoleProjet, StatutUtilisateur
-from apps.core.exceptions import ErreurConflit
+from apps.core.enums import NatureElement, RoleGlobal, RoleProjet, StatutUtilisateur
+from apps.core.exceptions import ErreurConflit, ErreurMetier
 from apps.projets.models import (
     AffectationProjet,
     Element,
@@ -366,3 +366,86 @@ def test_api_equipes_fonction_libelle_et_hors_ligne(entreprise_demo):
     assert "CHEF_EQUIPE" not in hl["fonctions_equipe"]
     match = resolve("/api/v1/admins/referentiels/fonctions-equipe/")
     assert match.kwargs["categorie"] == "fonctions-equipe"
+
+
+@pytest.mark.django_db
+def test_creation_equipe_avec_membres_mixtes_et_taches_initiales(entreprise_demo):
+    from apps.tiers.models import RoleTiers, Tiers
+
+    partenaire = Tiers.objects.create(
+        raison_sociale="Sous-Traitant Béton SARL",
+        est_actif=True,
+    )
+    RoleTiers.objects.create(tiers=partenaire, role="SOUS_TRAITANT")
+    projet = Projet.objects.create(
+        nom="Projet Équipe Mixte",
+        reference="PRJ-EQ-MIX-01",
+    )
+    niv_lot = NiveauProjet.objects.create(projet=projet, ordre=1, libelle="Lot")
+    niv_tache = NiveauProjet.objects.create(projet=projet, ordre=2, libelle="Tâche")
+
+    lot = Element.objects.create(
+        projet=projet, niveau=niv_lot, libelle="Gros œuvre", nature=NatureElement.TRAVAUX
+    )
+    tache_1 = Element.objects.create(
+        projet=projet,
+        parent=lot,
+        niveau=niv_tache,
+        libelle="Fondations",
+        nature=NatureElement.TRAVAUX,
+    )
+    tache_2 = Element.objects.create(
+        projet=projet,
+        parent=lot,
+        niveau=niv_tache,
+        libelle="Dallage",
+        nature=NatureElement.TRAVAUX,
+    )
+    tache_etude = Element.objects.create(
+        projet=projet,
+        parent=lot,
+        niveau=niv_tache,
+        libelle="Plans coffrage",
+        nature=NatureElement.ETUDE,
+    )
+
+    chef_interne = service_main_oeuvre.creer_personne(nom="Koffi", prenom="Jean", metier="Maçon")
+    renfort_externe = service_main_oeuvre.creer_personne(
+        nom="N'Guessan",
+        prenom="Paul",
+        metier="Ferrailleur",
+        entreprise_partenaire=partenaire,
+    )
+
+    # Création atomique : équipe interne + renfort partenaire + 2 tâches travaux.
+    equipe, avertissements = service_equipes.creer_equipe(
+        projet,
+        nom="Équipe Gros Œuvre A",
+        corps_etat="Gros œuvre",
+        membres=[
+            {"personne_id": chef_interne.pk, "fonction": "", "est_chef": True},
+            {"personne_id": renfort_externe.pk, "fonction": "", "est_chef": False},
+        ],
+        element_ids=[tache_1.pk, tache_2.pk],
+    )
+    assert equipe.affectations_elements.count() == 2
+    membres_par_pid = {m.personne_id: m for m in equipe.membres.all()}
+    assert membres_par_pid[chef_interne.pk].fonction == "MACON"
+    assert membres_par_pid[chef_interne.pk].est_chef is True
+    assert membres_par_pid[renfort_externe.pk].fonction == "FERRAILLEUR"
+    assert membres_par_pid[renfort_externe.pk].est_chef is False
+    assert any(a["code"] == "MEMBRE_AUTRE_ENTREPRISE" for a in avertissements)
+
+    # Refus atomique si une tâche d'étude ou un parent (non feuille) est fourni.
+    with pytest.raises(ErreurMetier):
+        service_equipes.creer_equipe(
+            projet,
+            nom="Équipe Refus Étude",
+            element_ids=[tache_etude.pk],
+        )
+    with pytest.raises(ErreurMetier):
+        service_equipes.creer_equipe(
+            projet,
+            nom="Équipe Refus Parent",
+            element_ids=[lot.pk],
+        )

@@ -173,6 +173,7 @@ class ProjetEquipeListCreateView(BaseEquipeView):
             corps_etat=v["corps_etat"],
             entreprise_partenaire=v["entreprise_partenaire_id"],
             membres=membres_developpes,
+            element_ids=v["element_ids"],
             createur=request.user,
         )
         return _reponse_equipe(equipe, avertissements, statut=status.HTTP_201_CREATED)

@@ -1657,6 +1657,21 @@ def _synchroniser_stocks_et_parc_sur_approbation(journal, utilisateur) -> None:
 
     photographie = dict(journal.photographie or {})
     if not photographie.get("parc_synchronise"):
+        ids_plus_recents: set[str] = set()
+        for saisie_ult in (
+            JournalChantier.objects.filter(
+                rapport__date_rapport__gt=journal.rapport.date_rapport,
+                rapport__statut=StatutRapport.APPROUVE,
+                rapport__supprime_le__isnull=True,
+                photographie__has_key="parc_synchronise",
+            )
+            .exclude(pk=journal.pk)
+            .values_list("saisie", flat=True)
+        ):
+            for l_ult in (saisie_ult or {}).get("equipements") or []:
+                if not l_ult.get("hors_parc") and l_ult.get("equipement_id"):
+                    ids_plus_recents.add(str(l_ult["equipement_id"]))
+
         mobs_par_eq: dict[str, MobilisationEquipement] = {}
         for ligne in saisie.get("equipements") or []:
             if ligne.get("hors_parc") or not ligne.get("equipement_id"):
@@ -1684,6 +1699,7 @@ def _synchroniser_stocks_et_parc_sur_approbation(journal, utilisateur) -> None:
                     mobs_par_eq[eq_id].heures_cumulees += Decimal(str(heures))
 
             etat = ligne.get("etat")
+            statut_modifiable = eq_id not in ids_plus_recents
             if etat in ("ENTRETIEN", "PANNE"):
                 type_int = (
                     TypeInterventionEquipement.PANNE
@@ -1705,9 +1721,28 @@ def _synchroniser_stocks_et_parc_sur_approbation(journal, utilisateur) -> None:
                     description=desc,
                     auteur=journal.rapport.auteur,
                 )
-                if eq.statut != statut_cible:
+                if statut_modifiable and eq.statut != statut_cible:
                     eq.statut = statut_cible
                     eq.save(update_fields=["statut", "modifie_le"])
+            elif (
+                etat == "BON"
+                and statut_modifiable
+                and eq.statut in (StatutEquipementParc.EN_PANNE, StatutEquipementParc.MAINTENANCE)
+            ):
+                mob_active = (
+                    MobilisationEquipement.objects.filter(equipement=eq, est_active=True)
+                    .select_related("projet")
+                    .order_by("-date_debut")
+                    .first()
+                )
+                if mob_active is not None:
+                    eq.statut = StatutEquipementParc.AFFECTE
+                    eq.projet_actuel = mob_active.projet
+                elif eq.projet_actuel_id is not None:
+                    eq.statut = StatutEquipementParc.AFFECTE
+                else:
+                    eq.statut = StatutEquipementParc.DISPONIBLE
+                eq.save(update_fields=["statut", "projet_actuel", "modifie_le"])
 
         for mob in mobs_par_eq.values():
             mob.save(update_fields=["heures_cumulees", "modifie_le"])

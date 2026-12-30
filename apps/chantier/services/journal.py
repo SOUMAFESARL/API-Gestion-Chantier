@@ -45,11 +45,19 @@ from apps.chantier.services.fonctions import (
     titulaires,
     verifier_fonction,
 )
+from apps.chantier.services.postes import (
+    infos_poste,
+    memes_postes,
+    normaliser_code_poste,
+    ordre_poste,
+    poste_est_nuit,
+    postes_du_projet,
+)
 from apps.core.enums import ActionAudit, SeveriteBlocage, StatutRapport
 from apps.core.exceptions import ErreurMetier, RapportDejaExistant, RapportNonModifiable
 from apps.projets.models import Element, ModeMesure, Projet
 from apps.projets.selectors.arbre import charger_arbre
-from apps.projets.services.calendrier_ouvre import calendrier_entreprise
+from apps.projets.services.calendrier_ouvre import calendrier_entreprise, calendrier_projet
 from apps.projets.services.machine_etats import verifier_statut_projet_pour_ecriture
 from apps.projets.services.sante_declencheur import declencher_recalcul_sante
 
@@ -88,12 +96,16 @@ def premier_jour_rapport(projet) -> date:
 
 
 def jours_saisissables_ouvres(
-    reference: date | None = None, nb: int = FENETRE_JOURS_OUVRES
+    reference: date | None = None, nb: int = FENETRE_JOURS_OUVRES, *, projet=None
 ) -> list[date]:
-    """Les `nb` derniers jours ouvrés du calendrier de l'entreprise jusqu'à `reference` inclus."""
+    """Les `nb` derniers jours ouvrés (calendrier du chantier si fourni, sinon entreprise)."""
     ref = reference or aujourdhui()
     debut_recherche = ref - timedelta(days=HORIZON_RECHERCHE_CALENDRIER)
-    cal = calendrier_entreprise(debut_recherche, ref)
+    cal = (
+        calendrier_projet(projet, debut_recherche, ref)
+        if projet is not None
+        else calendrier_entreprise(debut_recherche, ref)
+    )
     retenus: list[date] = []
     for offset in range(HORIZON_RECHERCHE_CALENDRIER + 1):
         candidat = ref - timedelta(days=offset)
@@ -108,8 +120,8 @@ def jours_saisissables_ouvres(
 def jours_saisissables_projet(
     projet, reference: date | None = None, *, conserver: Iterable[date] = ()
 ) -> list[date]:
-    """Les jours saisissables **de ce chantier** : la fenêtre de l'entreprise, resserrée au premier
-    jour qui attend un rapport (`premier_jour_rapport`).
+    """Les jours saisissables **de ce chantier** : la fenêtre ouvrée du calendrier du chantier,
+    resserrée au premier jour qui attend un rapport (`premier_jour_rapport`).
 
     C'est la même règle que celle de `creer_journal` : sans elle, la préparation proposait des
     jours que l'enregistrement refusait ensuite (« avant l'enregistrement du chantier »).
@@ -118,7 +130,9 @@ def jours_saisissables_projet(
     premier = premier_jour_rapport(projet)
     gardes = set(conserver)
     return [
-        jour for jour in jours_saisissables_ouvres(reference) if jour >= premier or jour in gardes
+        jour
+        for jour in jours_saisissables_ouvres(reference, projet=projet)
+        if jour >= premier or jour in gardes
     ]
 
 
@@ -127,7 +141,7 @@ def est_jour_ouvre_entreprise(jour: date) -> bool:
     return cal.est_ouvre(jour)
 
 
-def verifier_jour(jour: date, *, statut_actuel: str | None = None) -> None:
+def verifier_jour(jour: date, *, statut_actuel: str | None = None, projet=None) -> None:
     """Vérifie que `jour` est un jour ouvré dans la fenêtre des 3 derniers jours ouvrés.
 
     Un rapport rejeté (`REJETE`) demeure modifiable et re-soumissible même au-delà de J-2 ouvré.
@@ -140,13 +154,20 @@ def verifier_jour(jour: date, *, statut_actuel: str | None = None) -> None:
             "Un rapport futur ne peut pas être saisi.",
             details={"date": "hors_fenetre_saisie"},
         )
-    cal = calendrier_entreprise(ref - timedelta(days=HORIZON_RECHERCHE_CALENDRIER), ref)
+    debut_cal = ref - timedelta(days=HORIZON_RECHERCHE_CALENDRIER)
+    cal = (
+        calendrier_projet(projet, debut_cal, ref)
+        if projet is not None
+        else calendrier_entreprise(debut_cal, ref)
+    )
     if not cal.est_ouvre(jour):
         raise ErreurMetier(
-            "Aucun rapport n'est attendu un jour non ouvré du calendrier de l'entreprise.",
+            "Aucun rapport n'est attendu un jour non ouvré du calendrier du chantier."
+            if projet is not None
+            else "Aucun rapport n'est attendu un jour non ouvré du calendrier de l'entreprise.",
             details={"date": "jour_non_ouvre"},
         )
-    if jour not in jours_saisissables_ouvres(ref):
+    if jour not in jours_saisissables_ouvres(ref, projet=projet):
         raise ErreurMetier(
             "Le rapport doit porter sur l'un des 3 derniers jours ouvrés.",
             details={"date": "hors_fenetre_saisie"},
@@ -615,7 +636,11 @@ def normaliser_saisie(data, *, projet, jour, utilisateur, existante=None, chemin
 
     if saisie["projet_id"] != str(projet.id) or saisie["date"] != jour.isoformat():
         raise ValidationError("Le projet et la date du rapport sont immuables.")
-    if existante and base_existante.get("poste") and saisie["poste"] != base_existante["poste"]:
+    if (
+        existante
+        and base_existante.get("poste")
+        and normaliser_code_poste(saisie["poste"]) != normaliser_code_poste(base_existante["poste"])
+    ):
         raise ValidationError("Le poste du rapport est immuable.")
 
     from apps.chantier.serializers import journal as contrats
@@ -763,21 +788,36 @@ def normaliser_saisie(data, *, projet, jour, utilisateur, existante=None, chemin
     return saisie
 
 
-def _pourcentages_acquis_veille(projet, jour: date) -> dict[str, float]:
-    """Pour chaque feuille en mode POURCENTAGE, le maximum déjà approuvé avant `jour`."""
+def _pourcentages_acquis_veille(
+    projet, jour: date, *, poste: str | None = None, rapport_exclu_id=None
+) -> dict[str, float]:
+    """Pour chaque feuille en mode POURCENTAGE, le maximum déjà approuvé avant ce poste."""
     acquis: dict[str, float] = {}
     for elem_id, pct in Element.objects.filter(
         projet=projet, mode_mesure=ModeMesure.POURCENTAGE, supprime_le__isnull=True
     ).values_list("pk", "pourcentage_declare"):
         if pct is not None:
             acquis[str(elem_id)] = float(pct)
-    precedents = JournalChantier.objects.filter(
+
+    postes_proj = postes_du_projet(projet, jour)
+    rang_courant = ordre_poste(projet, poste, jour, postes=postes_proj) if poste else None
+
+    qs = JournalChantier.objects.filter(
         rapport__projet=projet,
-        rapport__date_rapport__lt=jour,
+        rapport__date_rapport__lte=jour,
         rapport__supprime_le__isnull=True,
         rapport__statut=StatutRapport.APPROUVE,
-    ).values_list("saisie", flat=True)
-    for s_prec in precedents:
+    )
+    if rapport_exclu_id:
+        qs = qs.exclude(rapport_id=rapport_exclu_id)
+    for date_r, poste_r, s_prec in qs.values_list(
+        "rapport__date_rapport", "rapport__poste", "saisie"
+    ):
+        if date_r == jour:
+            if rang_courant is None:
+                continue
+            if ordre_poste(projet, poste_r, jour, postes=postes_proj) >= rang_courant:
+                continue
         for ligne in (s_prec or {}).get("activites", []):
             aid = str(ligne.get("activite_id") or "")
             p = ligne.get("pourcentage_jour")
@@ -786,10 +826,17 @@ def _pourcentages_acquis_veille(projet, jour: date) -> dict[str, float]:
     return acquis
 
 
-def _horaires_valides(debut: time | None, fin: time | None, poste: str) -> bool:
+def _horaires_valides(
+    debut: time | None,
+    fin: time | None,
+    poste: str,
+    *,
+    est_nuit: bool | None = None,
+) -> bool:
     if debut is None or fin is None:
         return False
-    if poste == "NUIT":
+    nuit = est_nuit if est_nuit is not None else (normaliser_code_poste(poste) == "NUIT")
+    if nuit:
         return fin != debut
     return fin > debut
 
@@ -804,7 +851,12 @@ def valider_soumission(
     rapport_exclu_id=None,
 ) -> list[dict]:
     erreurs: dict[str, list[str]] = {}
-    poste = saisie.get("poste") or "JOURNEE"
+    jour = date.fromisoformat(saisie["date"])
+    poste = normaliser_code_poste(saisie.get("poste"))
+    postes_proj = postes_du_projet(projet, jour)
+    info_poste = infos_poste(projet, poste, jour, postes=postes_proj)
+    famille_poste = info_poste["poste_journal"]
+    est_nuit = poste_est_nuit(projet, poste, jour, postes=postes_proj)
 
     def exiger(condition, cle, message):
         if not condition:
@@ -818,19 +870,19 @@ def valider_soumission(
 
     meteo = saisie.get("meteo") or {}
     exiger(bool(meteo.get("conditions")), "meteo", "Les conditions de travail sont requises.")
-    if poste == "NUIT":
+    if est_nuit:
         exiger(
             bool(meteo.get("nuit")),
             "meteo",
             "La météo de nuit est requise pour un poste de nuit.",
         )
-    elif poste == "MATIN":
+    elif famille_poste == "MATIN":
         exiger(
             bool(meteo.get("matin") or meteo.get("apres_midi")),
             "meteo",
             "La météo du poste du matin est requise.",
         )
-    elif poste == "SOIR":
+    elif famille_poste == "SOIR":
         exiger(
             bool(meteo.get("apres_midi") or meteo.get("nuit") or meteo.get("matin")),
             "meteo",
@@ -844,7 +896,6 @@ def valider_soumission(
         )
 
     debut, fin = horaire(saisie["heure_debut"]), horaire(saisie["heure_fin"])
-    jour = date.fromisoformat(saisie["date"])
     conflits: list[dict] = []
 
     if saisie["arret"]:
@@ -855,7 +906,7 @@ def valider_soumission(
         )
         if saisie["heure_debut"] or saisie["heure_fin"]:
             exiger(
-                _horaires_valides(debut, fin, poste),
+                _horaires_valides(debut, fin, poste, est_nuit=est_nuit),
                 "heure_fin",
                 "Horaires incohérents pour ce poste.",
             )
@@ -877,7 +928,8 @@ def valider_soumission(
     else:
         exiger(debut is not None, "heure_debut", "Un horaire HH:MM est requis.")
         exiger(
-            fin is not None and (debut is None or _horaires_valides(debut, fin, poste)),
+            fin is not None
+            and (debut is None or _horaires_valides(debut, fin, poste, est_nuit=est_nuit)),
             "heure_fin",
             "En poste de nuit, les horaires doivent différer ; sinon, la fin doit suivre le début.",
         )
@@ -889,7 +941,9 @@ def valider_soumission(
 
         cases = cases_du_journal(projet, chemins, jour=jour, conserver_ids=conserver_ids)
         equipes = equipes_du_journal(cases, jour)
-        pct_veille = _pourcentages_acquis_veille(projet, jour)
+        pct_veille = _pourcentages_acquis_veille(
+            projet, jour, poste=poste, rapport_exclu_id=rapport_exclu_id
+        )
 
         lignes_ayant_avance: list[tuple[dict, str]] = []
         groupes_par_activite: dict[str, str] = {}
@@ -947,8 +1001,8 @@ def valider_soumission(
             exiger(
                 len((saisie.get("motif_conflit_equipes") or "").strip()) >= 10,
                 "equipes",
-                "Des membres sont déjà pointés sur un autre rapport ou poste ce jour : un motif "
-                "d'au moins 10 caractères est requis pour soumettre.",
+                "Un conflit d'équipes est détecté (jour de repos, enchaînement nuit/matin ou "
+                "double pointage) : un motif d'au moins 10 caractères est requis pour soumettre.",
             )
 
         ids_avancees = {str(item["activite_id"]) for item, _ in lignes_ayant_avance}
@@ -1153,7 +1207,7 @@ def valider_soumission(
         if ligne["heure_debut"] or ligne["heure_fin"]:
             d_inc, f_inc = horaire(ligne["heure_debut"]), horaire(ligne["heure_fin"])
             horaire_inc_ok = d_inc is not None and f_inc is not None and (
-                True if poste == "NUIT" else f_inc >= d_inc
+                True if est_nuit else f_inc >= d_inc
             )
             exiger(
                 horaire_inc_ok,
@@ -1239,8 +1293,8 @@ def _nb_blocages_critiques(saisie: dict) -> int:
 
 @transaction.atomic
 def creer_journal(*, projet, utilisateur, jour, data):
-    verifier_jour(jour)
     projet = get_object_or_404(Projet.objects.select_for_update(), pk=projet.pk)
+    verifier_jour(jour, projet=projet)
     if jour < premier_jour_rapport(projet):
         raise ErreurMetier(
             "Aucun rapport n'est attendu avant l'enregistrement du chantier sur la plateforme.",
@@ -1251,10 +1305,16 @@ def creer_journal(*, projet, utilisateur, jour, data):
     saisie = normaliser_saisie(
         data, projet=projet, jour=jour, utilisateur=utilisateur, chemins=redacteur.chemins
     )
-    poste = saisie["poste"]
-    if RapportJournalier.objects.filter(
-        projet=projet, auteur=utilisateur, date_rapport=jour, poste=poste
-    ).exists():
+    poste = normaliser_code_poste(saisie["poste"])
+    saisie["poste"] = poste
+    postes_proj = postes_du_projet(projet, jour)
+    postes_existants = RapportJournalier.objects.filter(
+        projet=projet, auteur=utilisateur, date_rapport=jour
+    ).values_list("poste", flat=True)
+    if any(
+        memes_postes(projet, existant_p, poste, jour, postes=postes_proj)
+        for existant_p in postes_existants
+    ):
         raise RapportDejaExistant(
             "Vous avez déjà un rapport sur ce chantier à cette date pour ce poste."
         ) from None
@@ -1301,7 +1361,7 @@ def enregistrer(journal, utilisateur, data):
     verifier_fonction(rapport.projet, utilisateur, REDIGER)
     if rapport.statut not in (StatutRapport.BROUILLON, StatutRapport.REJETE):
         raise RapportNonModifiable("Un rapport soumis ne peut plus être modifié.")
-    verifier_jour(rapport.date_rapport, statut_actuel=rapport.statut)
+    verifier_jour(rapport.date_rapport, statut_actuel=rapport.statut, projet=rapport.projet)
     verifier_statut_projet_pour_ecriture(rapport.projet, action="NOUVEAU_RAPPORT")
     ancienne_saisie = journal.saisie
     journal.saisie = normaliser_saisie(
@@ -1376,7 +1436,18 @@ def soumettre_journal(*, journal, utilisateur, data):
     _synchroniser_blocages_du_journal(journal, utilisateur)
     if conflits:
         noms = ", ".join(
-            dict.fromkeys(c.get("personne_nom") or c["personne_id"] for c in conflits)
+            dict.fromkeys(
+                c.get("personne_nom")
+                or c.get("equipe_nom")
+                or c.get("personne_id")
+                or c.get("equipe_id")
+                or ""
+                for c in conflits
+                if c.get("personne_nom")
+                or c.get("equipe_nom")
+                or c.get("personne_id")
+                or c.get("equipe_id")
+            )
         )
         motif_redac = (journal.saisie.get("motif_conflit_equipes") or "").strip()
         journal.arbitrage_conflit = {
@@ -1385,7 +1456,7 @@ def soumettre_journal(*, journal, utilisateur, data):
             "conflits": conflits,
             "motif_redacteur": motif_redac,
         }
-        desc = f"Conflit de pointage d'équipe ({noms}) — Motif rédacteur : {motif_redac}"
+        desc = f"Conflit ou alerte de pointage d'équipe ({noms}) — Motif rédacteur : {motif_redac}"
         alerte, _creee = AlerteJournal.objects.update_or_create(
             journal=journal,
             cle="conflit-equipes",
@@ -1406,6 +1477,8 @@ def soumettre_journal(*, journal, utilisateur, data):
         chemins=chemins,
         auteur=utilisateur,
         conserver_ids=conserver_ids,
+        poste=rapport.poste,
+        rapport_exclu_id=rapport.pk,
     )
     rapport.statut = StatutRapport.SOUMIS
     rapport.soumis_le = timezone.now()

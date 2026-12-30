@@ -330,6 +330,15 @@ class Element(ModeleEntreprise):
             "de chantier ; son avancement se met à jour depuis le découpage."
         ),
     )
+    postes_autorises = models.JSONField(
+        _("postes de travail autorisés"),
+        default=list,
+        blank=True,
+        help_text=_(
+            "Vide : hérite du parent ou de tous les postes configurés sur le chantier. "
+            "Renseigné : restreint cette case et ses descendants aux postes listés."
+        ),
+    )
 
     # --- Mesure (feuilles) ---------------------------------------------------------------------
     mode_mesure = models.CharField(

@@ -35,8 +35,7 @@ class RapportJournalier(ModeleEntreprise):
     )
     poste = models.CharField(
         _("poste / quart"),
-        max_length=20,
-        choices=PosteRapport.choices,
+        max_length=30,
         default=PosteRapport.JOURNEE,
     )
     auteur = models.ForeignKey(

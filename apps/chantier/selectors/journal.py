@@ -36,12 +36,22 @@ from apps.chantier.services.journal import (
     premier_jour_rapport,
     statut_journal,
 )
+from apps.chantier.services.postes import (
+    equipe_correspond_au_poste,
+    infos_poste,
+    memes_postes,
+    normaliser_code_poste,
+    ordre_poste,
+    postes_attendus_pour_perimetre,
+    postes_du_projet,
+    tache_correspond_au_poste,
+)
 from apps.core.droits import est_dg
 from apps.core.enums import ModeExecution, StatutActivite, StatutBlocage
 from apps.core.permissions import filtrer_queryset_par_affectations
 from apps.projets.models import ModeMesure, Projet
 from apps.projets.selectors.arbre import Arbre, charger_arbre
-from apps.projets.services.calendrier_ouvre import Calendrier, calendrier_entreprise
+from apps.projets.services.calendrier_ouvre import Calendrier, calendrier_projet
 from apps.projets.services.meteo import meteo_suggeree_journal
 from apps.projets.services.referentiels import (
     libelle_mode_execution,
@@ -129,7 +139,71 @@ def _calendrier_autour_arbre(arbre: Arbre, jour: date) -> Calendrier:
         ):
             if d is not None:
                 annees.add(d.year)
-    return calendrier_entreprise(date(min(annees), 1, 1), date(max(annees), 12, 31))
+    return calendrier_projet(arbre.projet, date(min(annees), 1, 1), date(max(annees), 12, 31))
+
+
+def rapport_precedent_chronologique(
+    qs_projet, projet, jour: date, poste: str, *, exclure_brouillons: bool = True
+):
+    """Trouve le rapport immédiatement antérieur selon l'ordre chronologique des postes.
+
+    - Sur le même jour `jour` : uniquement les postes strictement antérieurs dans l'ordre du
+      chantier (ex. Matin avant Après-midi, Après-midi avant Nuit) — jamais un poste ultérieur.
+    - Sinon : le dernier poste soumis du jour précédent le plus récent.
+    """
+    postes_proj = postes_du_projet(projet, jour)
+    poste_norm = normaliser_code_poste(poste)
+    rang_courant = ordre_poste(projet, poste_norm, jour, postes=postes_proj)
+
+    base = qs_projet.filter(rapport__projet=projet)
+    if exclure_brouillons:
+        base = base.exclude(rapport__statut="BROUILLON")
+
+    candidats_jour = list(
+        base.filter(rapport__date_rapport=jour).select_related("rapport", "rapport__auteur")
+    )
+    anterieurs_jour = [
+        j
+        for j in candidats_jour
+        if not memes_postes(projet, j.rapport.poste, poste_norm, jour, postes=postes_proj)
+        and ordre_poste(projet, j.rapport.poste, jour, postes=postes_proj) < rang_courant
+    ]
+    if anterieurs_jour:
+        anterieurs_jour.sort(
+            key=lambda j: (
+                ordre_poste(projet, j.rapport.poste, jour, postes=postes_proj),
+                j.rapport.soumis_le.isoformat() if j.rapport.soumis_le else "",
+                j.modifie_le.isoformat(),
+            ),
+            reverse=True,
+        )
+        return anterieurs_jour[0]
+
+    derniere_date = (
+        base.filter(rapport__date_rapport__lt=jour)
+        .order_by("-rapport__date_rapport")
+        .values_list("rapport__date_rapport", flat=True)
+        .first()
+    )
+    if derniere_date is None:
+        return None
+    postes_veille = postes_du_projet(projet, derniere_date)
+    candidats_veille = list(
+        base.filter(rapport__date_rapport=derniere_date).select_related(
+            "rapport", "rapport__auteur"
+        )
+    )
+    if not candidats_veille:
+        return None
+    candidats_veille.sort(
+        key=lambda j: (
+            ordre_poste(projet, j.rapport.poste, derniere_date, postes=postes_veille),
+            j.rapport.soumis_le.isoformat() if j.rapport.soumis_le else "",
+            j.modifie_le.isoformat(),
+        ),
+        reverse=True,
+    )
+    return candidats_veille[0]
 
 
 def noms_des_titulaires(projet, permission, chemins=()) -> str:
@@ -147,6 +221,8 @@ def contexte_projet(
     auteur=None,
     previsions_veille_ids: set[str] | None = None,
     conserver_ids: Iterable[str] = (),
+    poste: str | None = None,
+    rapport_exclu_id=None,
 ):
     """Ce que le rédacteur saisit, sur sa partie du projet (`chemins` ; vide : tout le projet)."""
     from apps.projets.services.avancement import quantites_synchronisees
@@ -162,24 +238,35 @@ def contexte_projet(
     cal = _calendrier_autour_arbre(cases.arbre, jour)
     aff_feuilles = equipes_par_feuille(cases)
     prev_ids = set(previsions_veille_ids or ())
+    postes_proj = postes_du_projet(projet, jour)
+    rang_courant = ordre_poste(projet, poste, jour, postes=postes_proj) if poste else None
 
-    # Seuls les rapports validés ou approuvés alimentent les cumuls de référence (A5).
+    # Seuls les rapports validés ou approuvés alimentent les cumuls de référence (A5),
+    # en incluant les postes strictement antérieurs déjà validés/approuvés le même jour (A6).
     cumuls_q = defaultdict(float)
     cumuls_pct = defaultdict(float)
     bases_q = {}
-    precedents = (
+    precedents_qs = (
         JournalChantier.objects.filter(
             rapport__projet=projet,
-            rapport__date_rapport__lt=jour,
+            rapport__date_rapport__lte=jour,
             rapport__supprime_le__isnull=True,
         )
         .filter(
             Q(rapport__statut="APPROUVE") | Q(rapport__statut="SOUMIS", valide_ct_le__isnull=False)
         )
-        .order_by("rapport__date_rapport")
-        .values_list("saisie", "photographie")
+        .order_by("rapport__date_rapport", "rapport__soumis_le")
     )
-    for s_prec, photo_prec in precedents:
+    if rapport_exclu_id:
+        precedents_qs = precedents_qs.exclude(rapport_id=rapport_exclu_id)
+    for date_r, poste_r, s_prec, photo_prec in precedents_qs.values_list(
+        "rapport__date_rapport", "rapport__poste", "saisie", "photographie"
+    ):
+        if date_r == jour:
+            if rang_courant is None:
+                continue
+            if ordre_poste(projet, poste_r, jour, postes=postes_proj) >= rang_courant:
+                continue
         for act_photo in (photo_prec or {}).get("activites", []):
             bases_q.setdefault(str(act_photo["activite_id"]), act_photo.get("cumul_veille") or 0)
         for ligne in (s_prec or {}).get("activites", []) + (s_prec or {}).get("production", []):
@@ -190,14 +277,23 @@ def contexte_projet(
             if ligne.get("pourcentage_jour") is not None:
                 cumuls_pct[aid] = max(cumuls_pct[aid], float(ligne["pourcentage_jour"]))
 
-    # Vérifier si des rapports approuvés existent >= jour pour ne pas imputer le futur à la veille
+    # Vérifier si des rapports approuvés existent >= ce poste (ne pas imputer le futur à la veille)
     approuves_ulterieurs = set()
-    for s_ult in JournalChantier.objects.filter(
+    ult_qs = JournalChantier.objects.filter(
         rapport__projet=projet,
         rapport__date_rapport__gte=jour,
         rapport__supprime_le__isnull=True,
         rapport__statut="APPROUVE",
-    ).values_list("saisie", flat=True):
+    )
+    for date_r, poste_r, s_ult in ult_qs.values_list(
+        "rapport__date_rapport", "rapport__poste", "saisie"
+    ):
+        if (
+            date_r == jour
+            and rang_courant is not None
+            and ordre_poste(projet, poste_r, jour, postes=postes_proj) < rang_courant
+        ):
+            continue
         for ligne in (s_ult or {}).get("activites", []):
             if ligne.get("activite_id"):
                 approuves_ulterieurs.add(str(ligne["activite_id"]))
@@ -260,6 +356,12 @@ def contexte_projet(
                 or aucune_date_arbre
             )
             theo = calculer_avancement_temporel_element(activite, jour, cal) or 0.0
+            corresp_poste, autorises = tache_correspond_au_poste(
+                projet, activite, cases.arbre, poste, jour, postes=postes_proj
+            )
+            libelles_postes = [
+                infos_poste(projet, c, jour, postes=postes_proj)["libelle"] for c in autorises
+            ]
             charges_activites.append(
                 {
                     "activite_id": identifiant,
@@ -277,6 +379,9 @@ def contexte_projet(
                     "avancement_theorique": theo,
                     "equipes_affectees": aff_feuilles.get(identifiant, []),
                     "attendue_ce_jour": attendue,
+                    "postes_autorises": autorises,
+                    "postes_autorises_libelles": libelles_postes,
+                    "correspond_au_poste": corresp_poste,
                     "date_debut": (
                         activite.date_debut_prevue.isoformat()
                         if activite.date_debut_prevue
@@ -328,7 +433,12 @@ _A_LIRE = object()
 
 def relances_du_jour(projet_ids, debut, fin) -> dict:
     return {
-        (r.projet_id, r.redacteur_id, r.date_rapport): r.cree_le.isoformat()
+        (
+            r.projet_id,
+            r.redacteur_id,
+            r.date_rapport,
+            normaliser_code_poste(r.poste),
+        ): r.cree_le.isoformat()
         for r in RelanceJournal.objects.filter(
             projet_id__in=projet_ids, date_rapport__range=[debut, fin], jour=aujourdhui()
         )
@@ -337,7 +447,7 @@ def relances_du_jour(projet_ids, debut, fin) -> dict:
 
 def cle_ligne(journal) -> tuple:
     r = journal.rapport
-    return (r.projet_id, r.auteur_id, r.date_rapport)
+    return (r.projet_id, r.auteur_id, r.date_rapport, normaliser_code_poste(r.poste))
 
 
 def existant(journal):
@@ -347,9 +457,13 @@ def existant(journal):
         if statut in ("BROUILLON", "REJETE")
         else journal.saisie
     )
+    poste_code = normaliser_code_poste(journal.rapport.poste)
+    info = infos_poste(journal.rapport.projet, poste_code, journal.rapport.date_rapport)
     return {
         "id": str(journal.rapport_id),
-        "poste": journal.rapport.poste or "JOURNEE",
+        "poste": poste_code,
+        "poste_libelle": info["libelle"],
+        "poste_famille": info["poste_journal"],
         "statut": statut,
         "saisie": saisie,
         "enregistre_le": journal.modifie_le.isoformat(),
@@ -412,33 +526,73 @@ def _normaliser_contexte_lu(contexte: dict) -> dict:
         copie_act.setdefault("pourcentage_veille", 0.0)
         copie_act.setdefault("equipes_affectees", [])
         copie_act.setdefault("attendue_ce_jour", True)
+        copie_act.setdefault("postes_autorises", [])
+        copie_act.setdefault("postes_autorises_libelles", [])
+        copie_act.setdefault("correspond_au_poste", True)
         acts.append(copie_act)
     c["activites"] = acts
     return c
 
 
 def preparation(
-    projet, jour: date, *, journal=None, precedent=None, utilisateur=None, poste: str = "JOURNEE"
+    projet,
+    jour: date,
+    *,
+    journal=None,
+    precedent=None,
+    utilisateur=None,
+    poste: str | None = None,
 ):
+    from apps.projets.models.calendrier import (
+        CalendrierProjet,
+        CycleRotationEquipe,
+    )
+
+    cal_proj = CalendrierProjet.objects.filter(projet=projet, supprime_le__isnull=True).first()
+    postes_proj = postes_du_projet(projet, jour, cal_proj=cal_proj)
+    regime_rotation = cal_proj.regime_rotation if cal_proj is not None else "STANDARD"
+    arbre = charger_arbre(projet)
+
     if journal:
-        poste = journal.rapport.poste or poste
         chemins = chemins_des_cases(journal.perimetre_ids)
+        postes_travail = postes_attendus_pour_perimetre(
+            projet, arbre, chemins=chemins, jour=jour, postes=postes_proj
+        )
+        poste_code = normaliser_code_poste(journal.rapport.poste or poste)
     else:
         redacteur = titulaire_de(projet, utilisateur, REDIGER)
         chemins = redacteur.chemins if redacteur else ()
+        postes_travail = postes_attendus_pour_perimetre(
+            projet, arbre, chemins=chemins, jour=jour, postes=postes_proj
+        )
+        poste_code = (
+            normaliser_code_poste(poste)
+            if poste
+            else (postes_travail[0]["code"] if postes_travail else "JOURNEE")
+        )
+
+    info_poste_courant = infos_poste(projet, poste_code, jour, postes=postes_proj)
+    horaires_defaut = {
+        "heure_debut": info_poste_courant["debut"],
+        "heure_fin": info_poste_courant["fin"],
+        "chevauche_minuit": bool(info_poste_courant["chevauche_minuit"]),
+    }
 
     saisie_precedente = migrer_saisie_ancienne(precedent.saisie) if precedent else {}
     passation_texte = (saisie_precedente.get("passation_sortante") or "").strip()
-    passation_entrante = (
-        {
+    if precedent and passation_texte:
+        poste_prec = normaliser_code_poste(precedent.rapport.poste)
+        info_prec = infos_poste(projet, poste_prec, precedent.rapport.date_rapport)
+        passation_entrante = {
             "texte": passation_texte,
-            "poste": precedent.rapport.poste or "JOURNEE",
+            "poste": poste_prec,
+            "poste_libelle": info_prec["libelle"],
+            "poste_famille": info_prec["poste_journal"],
             "date": precedent.rapport.date_rapport.isoformat(),
             "auteur": nom(precedent.rapport.auteur),
         }
-        if precedent and passation_texte
-        else None
-    )
+    else:
+        passation_entrante = None
     previsions_veille = [
         {
             "activite_id": p.get("activite_id"),
@@ -474,6 +628,8 @@ def preparation(
             auteur=utilisateur,
             previsions_veille_ids=prev_ids,
             conserver_ids=conserver_ids,
+            poste=poste_code,
+            rapport_exclu_id=journal.rapport_id if journal else None,
         )
     )
 
@@ -501,32 +657,6 @@ def preparation(
         ],
     }
 
-    from apps.projets.models.calendrier import (
-        CalendrierProjet,
-        CycleRotationEquipe,
-        SemaineType,
-    )
-    from apps.projets.services.calendrier_ouvre import calendrier_projet
-
-    cal_proj = CalendrierProjet.objects.filter(projet=projet, supprime_le__isnull=True).first()
-    if cal_proj is not None:
-        horaires_defaut = cal_proj.horaires_du_jour(jour, poste_journal=poste)
-        postes_travail = cal_proj.postes_normalises()
-        regime_rotation = cal_proj.regime_rotation
-    else:
-        horaires_defaut = SemaineType.courante().horaires_du_jour(jour)
-        postes_travail = [
-            {
-                "code": "JOUR",
-                "poste_journal": "JOURNEE",
-                "libelle": "Poste de jour",
-                "debut": str(horaires_defaut["heure_debut"]),
-                "fin": str(horaires_defaut["heure_fin"]),
-                "chevauche_minuit": bool(horaires_defaut["chevauche_minuit"]),
-            }
-        ]
-        regime_rotation = "STANDARD"
-
     equipes_preparees = list(contexte.get("equipes", []))
     equipes_ids = [eq.get("equipe_id") for eq in equipes_preparees if eq.get("equipe_id")]
     rotations_map = {
@@ -538,20 +668,31 @@ def preparation(
     for eq in equipes_preparees:
         rot = rotations_map.get(str(eq.get("equipe_id")))
         if rot and rot.actif:
+            poste_rot_brut = str(rot.poste_travail or "").strip()
             eq["en_jour_off"] = not rot.est_en_poste(jour)
-            eq["poste_travail"] = rot.poste_travail
+            eq["correspond_au_poste"] = equipe_correspond_au_poste(
+                rot, poste_code, projet, jour, postes=postes_proj
+            )
+            if poste_rot_brut:
+                info_rot = infos_poste(projet, poste_rot_brut, jour, postes=postes_proj)
+                eq["poste_travail"] = normaliser_code_poste(poste_rot_brut)
+                eq["poste_travail_libelle"] = info_rot["libelle"]
+            else:
+                eq["poste_travail"] = ""
+                eq["poste_travail_libelle"] = ""
             eq["heure_debut"] = rot.heure_debut
             eq["heure_fin"] = rot.heure_fin
             eq["chevauche_minuit"] = bool(rot.chevauche_minuit)
         else:
             eq["en_jour_off"] = False
+            eq["correspond_au_poste"] = True
 
     conflits_equipes = (
         detecter_conflits_equipes(
             (journal.saisie or {}).get("equipes", []),
             projet=projet,
             jour=jour,
-            poste=poste,
+            poste=poste_code,
             auteur=utilisateur,
             rapport_exclu_id=journal.rapport_id,
             utilisateur_lecteur=utilisateur,
@@ -572,7 +713,9 @@ def preparation(
 
     return {
         "aujourdhui": aujourdhui().isoformat(),
-        "poste": poste,
+        "poste": poste_code,
+        "poste_libelle": info_poste_courant["libelle"],
+        "poste_famille": info_poste_courant["poste_journal"],
         "est_jour_ouvre": est_ouvre,
         "horaires_defaut": horaires_defaut,
         "regime_rotation": regime_rotation,
@@ -914,7 +1057,13 @@ def document(
     contexte_brut = (
         contexte
         or journal.photographie
-        or contexte_projet(r.projet, r.date_rapport, conserver_ids=conserver_ids)
+        or contexte_projet(
+            r.projet,
+            r.date_rapport,
+            conserver_ids=conserver_ids,
+            poste=r.poste,
+            rapport_exclu_id=r.pk,
+        )
     )
     contexte = _normaliser_contexte_lu(contexte_brut)
 
@@ -1072,11 +1221,16 @@ def document(
         for i, b in enumerate(saisie.get("blocages", []), start=1)
     ]
 
+    poste_code = normaliser_code_poste(getattr(r, "poste", "JOURNEE"))
+    info_poste = infos_poste(r.projet, poste_code, r.date_rapport)
+
     return {
         "id": str(r.id),
         "reference": reference(journal) if r.soumis_le else None,
         "date": r.date_rapport.isoformat(),
-        "poste": getattr(r, "poste", "JOURNEE") or "JOURNEE",
+        "poste": poste_code,
+        "poste_libelle": info_poste["libelle"],
+        "poste_famille": info_poste["poste_journal"],
         "chantier": {
             "projet_id": str(r.projet_id),
             "projet_nom": contexte["projet"]["nom"],
@@ -1153,6 +1307,8 @@ ENTREE_CHAMPS = (
     "reference",
     "date",
     "poste",
+    "poste_libelle",
+    "poste_famille",
     "chantier",
     "lots",
     "statut",
@@ -1182,18 +1338,40 @@ def entree(journal, *, contexte=None, relance_le=_A_LIRE, arbre=None, calendrier
     return {cle: charge[cle] for cle in ENTREE_CHAMPS}
 
 
-def identifiant_ligne(projet, jour, redacteur=None) -> str:
-    base = f"{projet.id}_{jour.isoformat()}"
-    return f"{base}_{redacteur.pk}" if redacteur else base
+def identifiant_ligne(projet, jour, redacteur=None, poste: str = "JOURNEE") -> str:
+    poste_norm = normaliser_code_poste(poste)
+    if poste_norm == "JOURNEE":
+        base = f"{projet.id}_{jour.isoformat()}"
+        return f"{base}_{redacteur.pk}" if redacteur else base
+    red_str = str(redacteur.pk) if redacteur else ""
+    return f"{projet.id}_{jour.isoformat()}_{red_str}_{poste_norm}"
 
 
-def entree_manquante(projet, jour, contexte, *, dernier=None, relance_le=None, redacteur=None):
+def entree_manquante(
+    projet,
+    jour,
+    contexte,
+    *,
+    dernier=None,
+    relance_le=None,
+    redacteur=None,
+    poste: str = "JOURNEE",
+    poste_libelle: str | None = None,
+    poste_famille: str | None = None,
+):
     ctx = _normaliser_contexte_lu(contexte)
+    poste_norm = normaliser_code_poste(poste)
+    if poste_libelle is None or poste_famille is None:
+        info = infos_poste(projet, poste_norm, jour)
+        poste_libelle = poste_libelle or info["libelle"]
+        poste_famille = poste_famille or info["poste_journal"]
     return {
-        "id": identifiant_ligne(projet, jour, redacteur),
+        "id": identifiant_ligne(projet, jour, redacteur, poste_norm),
         "reference": None,
         "date": jour.isoformat(),
-        "poste": "JOURNEE",
+        "poste": poste_norm,
+        "poste_libelle": poste_libelle,
+        "poste_famille": poste_famille,
         "chantier": {
             "projet_id": str(projet.id),
             "projet_nom": projet.nom,
@@ -1219,7 +1397,7 @@ def entree_manquante(projet, jour, contexte, *, dernier=None, relance_le=None, r
 
 
 def journal_periode(request, debut, fin, *, projet_id=None, brouillons_visibles=True):
-    """Les lignes du journal sur `[debut, fin]`, rapports manquants sur jours ouvrés compris."""
+    """Lignes du journal sur `[debut, fin]`, attendus par poste et jours ouvrés du chantier."""
     lecteur = request.user.id if brouillons_visibles else None
     a_lecture_globale = getattr(request.user, "is_superuser", False) or est_dg(request.user)
     projets_lecture = set(
@@ -1238,68 +1416,120 @@ def journal_periode(request, debut, fin, *, projet_id=None, brouillons_visibles=
     if projet_id:
         qs = qs.filter(rapport__projet_id=projet_id)
     rapports = list(qs)
-    par_ligne: dict[tuple, list] = defaultdict(list)
+    par_jour_redacteur: dict[tuple, list] = defaultdict(list)
     for j in rapports:
-        par_ligne[cle_ligne(j)].append(j)
+        r = j.rapport
+        par_jour_redacteur[(r.projet_id, r.auteur_id, r.date_rapport)].append(j)
     relances = relances_du_jour(
         {p.id for p in projets} | {j.rapport.projet_id for j in rapports}, debut, fin
     )
     charges = []
-    cal = calendrier_entreprise(debut, fin)
     arbres_cache: dict = {}
+    postes_par_projet: dict = {}
 
     for projet in projets:
         arbres_cache[projet.id] = charger_arbre(projet)
         cal_arbre = _calendrier_autour_arbre(arbres_cache[projet.id], fin)
+        cal_proj = calendrier_projet(projet, debut, fin)
+        postes_proj = postes_du_projet(projet, fin)
+        postes_par_projet[projet.id] = postes_proj
         tous_titulaires = titulaires(projet, REDIGER)
         if a_lecture_globale or str(projet.pk) in projets_lecture:
             attendus = [
-                (t.utilisateur, contexte_projet(projet, fin, chemins=t.chemins, auteur=t.utilisateur))
+                (
+                    t.utilisateur,
+                    t.chemins,
+                    contexte_projet(projet, fin, chemins=t.chemins, auteur=t.utilisateur),
+                )
                 for t in tous_titulaires
-            ] or [(None, contexte_projet(projet, fin))]
+            ] or [(None, (), contexte_projet(projet, fin))]
         else:
             attendus = [
-                (t.utilisateur, contexte_projet(projet, fin, chemins=t.chemins, auteur=t.utilisateur))
+                (
+                    t.utilisateur,
+                    t.chemins,
+                    contexte_projet(projet, fin, chemins=t.chemins, auteur=t.utilisateur),
+                )
                 for t in tous_titulaires
                 if t.utilisateur.pk == request.user.pk
             ]
+        postes_par_chemins: dict[tuple, list[dict]] = {}
         premier = max(debut, premier_jour_rapport(projet))
         dernier = min(fin, aujourdhui(), projet.date_fin_reelle or fin)
         for offset in range(max(0, (dernier - premier).days + 1)):
             jour = premier + timedelta(days=offset)
-            for redacteur, contexte in attendus:
-                cle = (projet.id, redacteur.pk if redacteur else None, jour)
-                if not cal.est_ouvre(jour) and cle not in par_ligne:
+            jour_ouvre = cal_proj.est_ouvre(jour)
+            for redacteur, chemins, contexte in attendus:
+                cle_chemins = tuple(chemins or ())
+                if cle_chemins not in postes_par_chemins:
+                    postes_par_chemins[cle_chemins] = postes_attendus_pour_perimetre(
+                        projet,
+                        arbres_cache[projet.id],
+                        chemins=chemins,
+                        jour=fin,
+                        postes=postes_proj,
+                    )
+                postes_attendus = postes_par_chemins[cle_chemins]
+                cle_base = (projet.id, redacteur.pk if redacteur else None, jour)
+                journaux_jour = par_jour_redacteur.pop(cle_base, [])
+                if not jour_ouvre and not journaux_jour:
                     continue
-                journaux_jour = par_ligne.pop(cle, [])
                 visibles_jour = [
                     j
                     for j in journaux_jour
                     if j.rapport.statut != "BROUILLON" or j.rapport.auteur_id == lecteur
                 ]
-                if visibles_jour:
-                    for j in visibles_jour:
+                consommes: set = set()
+                for p in postes_attendus:
+                    code_p = p["code"]
+                    correspondants = [
+                        j
+                        for j in visibles_jour
+                        if j.pk not in consommes
+                        and memes_postes(projet, j.rapport.poste, code_p, jour, postes=postes_proj)
+                    ]
+                    cle_relance = (projet.id, redacteur.pk if redacteur else None, jour, code_p)
+                    if correspondants:
+                        for j in correspondants:
+                            consommes.add(j.pk)
+                            cle_r = cle_ligne(j)
+                            charges.append(
+                                entree(
+                                    j,
+                                    contexte=j.photographie or contexte,
+                                    relance_le=relances.get(cle_r) or relances.get(cle_relance),
+                                    arbre=arbres_cache[projet.id],
+                                    calendrier=cal_arbre,
+                                )
+                            )
+                    elif jour_ouvre:
                         charges.append(
-                            entree(
-                                j,
-                                contexte=j.photographie or contexte,
-                                relance_le=relances.get(cle),
-                                arbre=arbres_cache[projet.id],
-                                calendrier=cal_arbre,
+                            entree_manquante(
+                                projet,
+                                jour,
+                                contexte,
+                                relance_le=relances.get(cle_relance),
+                                redacteur=redacteur,
+                                poste=code_p,
+                                poste_libelle=p["libelle"],
+                                poste_famille=p["poste_journal"],
                             )
                         )
-                elif cal.est_ouvre(jour):
+                # Rapports visibles saisis sur un poste hors configuration actuelle (ex. ad-hoc)
+                for j in visibles_jour:
+                    if j.pk in consommes:
+                        continue
                     charges.append(
-                        entree_manquante(
-                            projet,
-                            jour,
-                            contexte,
-                            relance_le=relances.get(cle),
-                            redacteur=redacteur,
+                        entree(
+                            j,
+                            contexte=j.photographie or contexte,
+                            relance_le=relances.get(cle_ligne(j)),
+                            arbre=arbres_cache[projet.id],
+                            calendrier=cal_arbre,
                         )
                     )
 
-    for journaux_restants in par_ligne.values():
+    for journaux_restants in par_jour_redacteur.values():
         for j in journaux_restants:
             if j.rapport.statut != "BROUILLON" or j.rapport.auteur_id == lecteur:
                 pid = j.rapport.projet_id

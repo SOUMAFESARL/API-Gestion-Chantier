@@ -30,6 +30,7 @@ from apps.chantier.selectors.journal import (
     pour_auteur,
     preparation,
     projets_visibles,
+    rapport_precedent_chronologique,
     reference,
 )
 from apps.chantier.serializers.journal import (
@@ -42,7 +43,11 @@ from apps.chantier.serializers.journal import (
     VerificationConflitsSerializer,
 )
 from apps.chantier.services.equipes_journal import detecter_conflits_equipes
-from apps.chantier.services.fonctions import projets_ids_avec_permission_chantier
+from apps.chantier.services.fonctions import (
+    REDIGER,
+    projets_ids_avec_permission_chantier,
+    titulaire_de,
+)
 from apps.chantier.services.hors_ligne import paquet_hors_ligne, synchroniser
 from apps.chantier.services.journal import (
     alerter_journal,
@@ -59,8 +64,16 @@ from apps.chantier.services.journal import (
     supprimer_brouillon,
 )
 from apps.chantier.services.pdf_journal import generer_pdf_journal_chantier
+from apps.chantier.services.postes import (
+    infos_poste,
+    memes_postes,
+    normaliser_code_poste,
+    postes_attendus_pour_perimetre,
+    postes_du_projet,
+)
 from apps.chantier.services.relance import ETAPE_EXTERNE, horaires_relance_jour
 from apps.core.droits import est_dg
+from apps.projets.selectors.arbre import charger_arbre
 
 
 def filtres(request):
@@ -137,7 +150,7 @@ class JournalRapportsView(APIView):
         if params.get("projet"):
             # Pour un chantier précis, la fenêtre suit la même règle que l'enregistrement :
             # jamais avant le premier jour qui attend un rapport.
-            from apps.projets.models.calendrier import CalendrierProjet, SemaineType
+            from apps.projets.models.calendrier import CalendrierProjet
             from apps.projets.services.calendrier_ouvre import calendrier_projet
 
             projet = get_object_or_404(projets_visibles(request), pk=params["projet"])
@@ -148,24 +161,42 @@ class JournalRapportsView(APIView):
             cal_proj = CalendrierProjet.objects.filter(
                 projet=projet, supprime_le__isnull=True
             ).first()
-            if cal_proj is not None:
-                regime_rotation = cal_proj.regime_rotation
-                postes_travail = cal_proj.postes_normalises()
-            else:
-                horaires = SemaineType.courante().horaires_du_jour(jour_cible)
-                postes_travail = [
-                    {
-                        "code": "JOUR",
-                        "poste_journal": "JOURNEE",
-                        "libelle": "Poste de jour",
-                        "debut": str(horaires["heure_debut"]),
-                        "fin": str(horaires["heure_fin"]),
-                        "chevauche_minuit": bool(horaires["chevauche_minuit"]),
-                    }
-                ]
+            regime_rotation = cal_proj.regime_rotation if cal_proj is not None else "STANDARD"
+            postes_proj = postes_du_projet(projet, jour_cible, cal_proj=cal_proj)
+            titulaire_user = titulaire_de(projet, request.user, REDIGER)
+            chemins_user = titulaire_user.chemins if titulaire_user else ()
+            postes_travail = postes_attendus_pour_perimetre(
+                projet,
+                charger_arbre(projet),
+                chemins=chemins_user,
+                jour=jour_cible,
+                postes=postes_proj,
+            )
         else:
+            projet = None
             jours = jours_saisissables_ouvres()
             est_ouvre = est_jour_ouvre_entreprise(jour_cible)
+        resultats = []
+        for j in qs:
+            code_p = normaliser_code_poste(getattr(j.rapport, "poste", "JOURNEE"))
+            info_p = infos_poste(
+                projet or j.rapport.projet,
+                code_p,
+                j.rapport.date_rapport,
+                postes=postes_travail if projet is not None else None,
+            )
+            resultats.append(
+                {
+                    "id": str(j.rapport_id),
+                    "projet_id": str(j.rapport.projet_id),
+                    "date": j.rapport.date_rapport.isoformat(),
+                    "poste": code_p,
+                    "poste_libelle": info_p["libelle"],
+                    "poste_famille": info_p["poste_journal"],
+                    "statut": statut_journal(j),
+                    "enregistre_le": j.modifie_le.isoformat(),
+                }
+            )
         return Response(
             {
                 "aujourdhui": aujourdhui().isoformat(),
@@ -173,17 +204,7 @@ class JournalRapportsView(APIView):
                 "regime_rotation": regime_rotation,
                 "postes_travail": postes_travail,
                 "jours_saisissables": [d.isoformat() for d in jours],
-                "resultats": [
-                    {
-                        "id": str(j.rapport_id),
-                        "projet_id": str(j.rapport.projet_id),
-                        "date": j.rapport.date_rapport.isoformat(),
-                        "poste": getattr(j.rapport, "poste", "JOURNEE") or "JOURNEE",
-                        "statut": statut_journal(j),
-                        "enregistre_le": j.modifie_le.isoformat(),
-                    }
-                    for j in qs
-                ],
+                "resultats": resultats,
             }
         )
 
@@ -226,20 +247,40 @@ class JournalPreparationView(APIView):
             raise ValidationError("projet et date sont requis.")
         projet = get_object_or_404(projets_visibles(request), pk=params["projet"])
         self.check_object_permissions(request, projet)
-        poste = params.get("poste") or "JOURNEE"
+        postes_proj = postes_du_projet(projet, params["date"])
+        titulaire_user = titulaire_de(projet, request.user, REDIGER)
+        chemins_user = titulaire_user.chemins if titulaire_user else ()
+        postes_perimetre = postes_attendus_pour_perimetre(
+            projet,
+            charger_arbre(projet),
+            chemins=chemins_user,
+            jour=params["date"],
+            postes=postes_proj,
+        )
+        poste = (
+            normaliser_code_poste(params["poste"])
+            if params.get("poste")
+            else (postes_perimetre[0]["code"] if postes_perimetre else "JOURNEE")
+        )
         qs = journaux_visibles(request).filter(rapport__projet=projet, rapport__auteur=request.user)
-        journal = qs.filter(rapport__date_rapport=params["date"], rapport__poste=poste).first()
-        precedent = (
-            journaux_visibles(request)
-            .filter(rapport__projet=projet)
-            .filter(
-                Q(rapport__date_rapport__lt=params["date"])
-                | Q(rapport__date_rapport=params["date"])
-            )
-            .exclude(rapport__date_rapport=params["date"], rapport__poste=poste)
-            .exclude(rapport__statut="BROUILLON")
-            .order_by("-rapport__date_rapport", "-rapport__soumis_le")
-            .first()
+        candidats_jour = list(qs.filter(rapport__date_rapport=params["date"]))
+        journal = next(
+            (
+                j
+                for j in candidats_jour
+                if normaliser_code_poste(j.rapport.poste) == poste
+            ),
+            None,
+        ) or next(
+            (
+                j
+                for j in candidats_jour
+                if memes_postes(projet, j.rapport.poste, poste, params["date"], postes=postes_proj)
+            ),
+            None,
+        )
+        precedent = rapport_precedent_chronologique(
+            journaux_visibles(request), projet, params["date"], poste, exclure_brouillons=True
         )
         return Response(
             charge_autorisee(
@@ -273,12 +314,18 @@ class JournalHorsLigneView(APIView):
             raise ValidationError("projet est requis.")
         projet = get_object_or_404(projets_visibles(request), pk=params["projet"])
         self.check_object_permissions(request, projet)
-        poste = params.get("poste") or "JOURNEE"
+        jour_cible = params.get("date") or aujourdhui()
+        postes_proj = postes_du_projet(projet, jour_cible)
+        poste = (
+            normaliser_code_poste(params["poste"])
+            if params.get("poste")
+            else (postes_proj[0]["code"] if postes_proj else "JOURNEE")
+        )
         journaux = journaux_visibles(request).filter(
             rapport__projet=projet, rapport__auteur=request.user
         )
         paquet = paquet_hors_ligne(
-            projet, params.get("date") or aujourdhui(), request.user, journaux, poste=poste
+            projet, jour_cible, request.user, journaux, poste=poste
         )
         return Response(charge_autorisee(request, paquet))
 
@@ -574,22 +621,33 @@ class JournalView(APIView):
         fin = params.get("date_fin", aujourdhui())
         if (fin - debut).days > 366 or fin < debut:
             raise ValidationError("La période doit durer au plus 366 jours, avec fin >= début.")
+        projet = None
         if params.get("projet"):
             projet = get_object_or_404(projets_visibles(request), pk=params["projet"])
             self.check_object_permissions(request, projet)
         from django.utils import timezone
 
+        from apps.projets.services.calendrier_ouvre import calendrier_projet
+
         jour_courant = aujourdhui()
-        heure_alerte, heure_escalade = horaires_relance_jour(jour_courant)
-        jours = (
-            jours_saisissables_projet(projet, jour_courant)
-            if params.get("projet")
-            else jours_saisissables_ouvres(jour_courant)
-        )
+        heure_alerte, heure_escalade = horaires_relance_jour(jour_courant, projet=projet)
+        if projet is not None:
+            jours = jours_saisissables_projet(projet, jour_courant)
+            est_ouvre = calendrier_projet(projet, jour_courant, jour_courant).est_ouvre(
+                jour_courant
+            )
+        else:
+            jours = jours_saisissables_ouvres(jour_courant)
+            est_ouvre = est_jour_ouvre_entreprise(jour_courant) or any(
+                calendrier_projet(p, jour_courant, jour_courant).est_ouvre(jour_courant)
+                for p in projets_visibles(request).filter(
+                    statut__in=["EN_COURS", "EN_RETARD", "CRITIQUE"]
+                )
+            )
         return Response(
             {
                 "aujourdhui": jour_courant.isoformat(),
-                "est_jour_ouvre": est_jour_ouvre_entreprise(jour_courant),
+                "est_jour_ouvre": est_ouvre,
                 "heure_alerte_non_soumis": heure_alerte,
                 "heure_escalade": heure_escalade,
                 "jours_saisissables": [d.isoformat() for d in jours],
@@ -619,9 +677,16 @@ class JournalRelancerView(APIView):
         from apps.chantier.services.relance import relancer
 
         redacteur = None
-        projet_id, _, reste = identifiant.partition("_")
-        if reste:
-            jour, _, redacteur_id = reste.partition("_")
+        poste = "JOURNEE"
+        if "_" in identifiant:
+            morceaux = identifiant.split("_", 3)
+            if len(morceaux) < 2:
+                raise ValidationError({"identifiant": "Ligne de journal inconnue."})
+            projet_id = morceaux[0]
+            jour = morceaux[1]
+            redacteur_id = morceaux[2] if len(morceaux) >= 3 else ""
+            if len(morceaux) == 4 and morceaux[3]:
+                poste = normaliser_code_poste(morceaux[3])
             try:
                 projet = get_object_or_404(projets_visibles(request), pk=UUID(projet_id))
                 date_rapport = date.fromisoformat(jour)
@@ -637,9 +702,14 @@ class JournalRelancerView(APIView):
             journal = charger_journal(request, identifiant)
             projet, date_rapport = journal.rapport.projet, journal.rapport.date_rapport
             redacteur = journal.rapport.auteur
+            poste = normaliser_code_poste(journal.rapport.poste)
         self.check_object_permissions(request, projet)
         relance = relancer(
-            projet=projet, date_rapport=date_rapport, redacteur=redacteur, utilisateur=request.user
+            projet=projet,
+            date_rapport=date_rapport,
+            redacteur=redacteur,
+            poste=poste,
+            utilisateur=request.user,
         )
         return Response(
             {

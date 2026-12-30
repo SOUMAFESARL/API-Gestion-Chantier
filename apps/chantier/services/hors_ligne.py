@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -26,12 +25,13 @@ from apps.chantier.services.journal import (
     aujourdhui,
     cases_du_journal,
     creer_journal,
-    jours_saisissables_ouvres,
+    jours_saisissables_projet,
     modifier_journal,
     soumettre_journal,
     statut_journal,
     verifier_jour,
 )
+from apps.chantier.services.postes import normaliser_code_poste
 from apps.core.enums import StatutRapport
 from apps.core.exceptions import ErreurConflit
 from apps.projets.models import EquipeChantier
@@ -86,31 +86,28 @@ def limites() -> dict:
 
 def paquet_hors_ligne(projet, jour: date, utilisateur, journaux, *, poste: str = "JOURNEE") -> dict:
     """Ce que le téléphone emporte : la journée `jour` et le lendemain."""
-    from apps.chantier.selectors.journal import preparation
+    from apps.chantier.selectors.journal import preparation, rapport_precedent_chronologique
 
+    poste_norm = normaliser_code_poste(poste)
     jours = []
     for jour_paquet in (jour, jour + timedelta(days=1)):
-        journal = journaux.filter(rapport__date_rapport=jour_paquet, rapport__poste=poste).first()
-        precedent = (
-            journaux.filter(
-                Q(rapport__date_rapport__lt=jour_paquet)
-                | Q(rapport__date_rapport=jour_paquet)
-            )
-            .exclude(rapport__date_rapport=jour_paquet, rapport__poste=poste)
-            .order_by("-rapport__date_rapport", "-rapport__soumis_le")
-            .first()
+        journal = journaux.filter(
+            rapport__date_rapport=jour_paquet, rapport__poste=poste_norm
+        ).first()
+        precedent = rapport_precedent_chronologique(
+            journaux, projet, jour_paquet, poste_norm, exclure_brouillons=False
         )
         jours.append(
             {
                 "date": jour_paquet.isoformat(),
-                "poste": poste,
+                "poste": poste_norm,
                 **preparation(
                     projet,
                     jour_paquet,
                     journal=journal,
                     precedent=precedent,
                     utilisateur=utilisateur,
-                    poste=poste,
+                    poste=poste_norm,
                 ),
             }
         )
@@ -118,7 +115,7 @@ def paquet_hors_ligne(projet, jour: date, utilisateur, journaux, *, poste: str =
     return {
         "genere_le": timezone.now().isoformat(),
         "aujourdhui": reference.isoformat(),
-        "jours_ouverts": [d.isoformat() for d in jours_saisissables_ouvres(reference)],
+        "jours_ouverts": [d.isoformat() for d in jours_saisissables_projet(projet, reference)],
         "jours": jours,
         "listes": listes(),
         "limites": limites(),
@@ -224,7 +221,8 @@ def synchroniser(*, projet, utilisateur, saisie: dict, soumettre: bool = False) 
     """La copie du téléphone, au retour du réseau. `saisie` est déjà validée par le contrat."""
     saisie = json.loads(json.dumps(saisie))
     jour = date.fromisoformat(saisie["date"])
-    poste = saisie.get("poste") or "JOURNEE"
+    poste = normaliser_code_poste(saisie.get("poste"))
+    saisie["poste"] = poste
     journal = (
         JournalChantier.objects.select_related("rapport")
         .filter(
@@ -238,7 +236,7 @@ def synchroniser(*, projet, utilisateur, saisie: dict, soumettre: bool = False) 
     )
     if journal is not None:
         _refuser_si_vise(journal)
-    verifier_jour(jour, statut_actuel=journal.rapport.statut if journal else None)
+    verifier_jour(jour, statut_actuel=journal.rapport.statut if journal else None, projet=projet)
     if journal is not None:
         chemins = chemins_des_cases(journal.perimetre_ids)
     else:

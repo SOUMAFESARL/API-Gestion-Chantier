@@ -197,6 +197,9 @@ class EquipeSerializer(serializers.ModelSerializer):
     membres = serializers.SerializerMethodField()
     effectif = serializers.SerializerMethodField()
     affectations = serializers.SerializerMethodField()
+    poste_travail = serializers.SerializerMethodField()
+    poste_travail_libelle = serializers.SerializerMethodField()
+    rotation_active = serializers.SerializerMethodField()
 
     class Meta:
         model = EquipeChantier
@@ -211,9 +214,49 @@ class EquipeSerializer(serializers.ModelSerializer):
             "effectif",
             "membres",
             "affectations",
+            "poste_travail",
+            "poste_travail_libelle",
+            "rotation_active",
             "est_actif",
             "cree_le",
         ]
+
+    def _rotation(self, obj):
+        try:
+            rot = obj.cycle_rotation
+        except Exception:
+            return None
+        if rot is None or getattr(rot, "supprime_le", None) is not None:
+            return None
+        return rot
+
+    @extend_schema_field(serializers.CharField())
+    def get_poste_travail(self, obj) -> str:
+        rot = self._rotation(obj)
+        if not rot or not rot.actif:
+            return ""
+        code = str(rot.poste_travail or "").strip().upper()
+        if not code:
+            return ""
+        return "JOURNEE" if code == "JOUR" else code
+
+    @extend_schema_field(serializers.CharField())
+    def get_poste_travail_libelle(self, obj) -> str:
+        code = self.get_poste_travail(obj)
+        if not code:
+            return ""
+        from apps.chantier.services.postes import infos_poste, postes_du_projet
+
+        cache_postes = self.context.setdefault("_postes_par_projet", {})
+        pid = obj.projet_id
+        if pid not in cache_postes:
+            cache_postes[pid] = postes_du_projet(obj.projet)
+        return str(infos_poste(obj.projet, code, postes=cache_postes[pid]).get("libelle") or code)
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_rotation_active(self, obj) -> bool:
+        rot = self._rotation(obj)
+        return bool(rot and rot.actif and (rot.jours_off or 0) > 0)
 
     def _membres(self, obj):
         return [m for m in obj.membres.all() if m.supprime_le is None]
@@ -322,6 +365,9 @@ class EquipeCreationSerializer(serializers.Serializer):
     entreprise_partenaire_id = serializers.PrimaryKeyRelatedField(
         queryset=Tiers.objects.all(), required=False, allow_null=True, default=None
     )
+    poste_travail = serializers.CharField(
+        max_length=30, required=False, allow_blank=True, allow_null=True, default=""
+    )
     membres = MembreCreationSerializer(many=True, required=False, default=list)
     element_ids = serializers.ListField(
         child=serializers.UUIDField(), required=False, default=list
@@ -333,6 +379,9 @@ class EquipeModificationSerializer(serializers.Serializer):
     corps_etat = serializers.CharField(max_length=200, required=False, allow_blank=True)
     entreprise_partenaire_id = serializers.PrimaryKeyRelatedField(
         queryset=Tiers.objects.all(), required=False, allow_null=True
+    )
+    poste_travail = serializers.CharField(
+        max_length=30, required=False, allow_blank=True, allow_null=True
     )
     est_actif = serializers.BooleanField(required=False)
 

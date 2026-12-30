@@ -30,8 +30,9 @@ from apps.chantier.services.fonctions import (
     tient_fonction,
 )
 from apps.chantier.services.journal import aujourdhui
+from apps.chantier.services.postes import ordre_poste, postes_du_projet
 from apps.projets.selectors.arbre import charger_arbre
-from apps.projets.services.calendrier_ouvre import calendrier_entreprise
+from apps.projets.services.calendrier_ouvre import calendrier_projet
 from apps.projets.services.sante_calculs import compter_jours_ouvres
 
 FUSEAU = ZoneInfo("Africa/Abidjan")
@@ -70,7 +71,8 @@ def reference(projet, type_, debut) -> str:
 
 def releve(projet, jour: date, *, arbre=None, calendrier=None) -> tuple[float, float]:
     """Dernier avancement consolidé (`VALIDE` ou `APPROUVE`) connu à `jour`, et son théorique."""
-    journaux = (
+    postes_proj = postes_du_projet(projet, jour)
+    journaux = list(
         JournalChantier.objects.filter(
             rapport__projet=projet,
             rapport__date_rapport__lte=jour,
@@ -81,6 +83,13 @@ def releve(projet, jour: date, *, arbre=None, calendrier=None) -> tuple[float, f
         )
         .select_related("rapport", "rapport__projet", "rapport__auteur", "valide_ct_par")
         .order_by("-rapport__date_rapport")[:PROFONDEUR_RELEVE]
+    )
+    journaux.sort(
+        key=lambda j: (
+            j.rapport.date_rapport,
+            ordre_poste(projet, j.rapport.poste, j.rapport.date_rapport, postes=postes_proj),
+        ),
+        reverse=True,
     )
     for journal in journaux:
         charge = document(journal, relance_le=None, arbre=arbre, calendrier=calendrier)
@@ -122,25 +131,61 @@ def _avancement_par_lot(lots, documents):
     for lot in lots:
         occurrences = OrderedDict()
         for charge in documents:
+            date_doc = charge.get("date") or ""
             for travaux in charge["travaux"]:
                 if travaux["lot"]["id"] != lot["id"]:
                     continue
                 for ligne in travaux["activites"]:
                     cle = ligne.get("activite_id") or ligne["libelle"]
-                    occurrences.setdefault(cle, []).append(ligne)
+                    occurrences.setdefault(cle, []).append((date_doc, ligne))
         activites = []
-        for _cle, lignes in occurrences.items():
+        for _cle, entrees in occurrences.items():
+            lignes = [ligne for _d, ligne in entrees]
             depart, arrivee = lignes[0], lignes[-1]
             ecart = arrivee["avancement_theorique"] - depart["avancement_theorique"]
             pas = ecart / (len(lignes) - 1) if len(lignes) > 1 else 0
+            mode = arrivee.get("mode_mesure", "QUANTITE")
+            if mode == "POURCENTAGE":
+                pct_fin = max(
+                    (
+                        ligne.get("pourcentage_jour")
+                        if ligne.get("pourcentage_jour") is not None
+                        else (ligne.get("pourcentage_veille") or 0)
+                    )
+                    for ligne in lignes
+                )
+                av_fin = min(100, arrondi(pct_fin))
+            elif mode == "JALON":
+                av_fin = 100 if any(bool(ligne.get("jalon_atteint")) for ligne in lignes) else 0
+            else:
+                prevue = arrivee.get("quantite_prevue") or 0
+                if prevue <= 0:
+                    av_fin = 0
+                else:
+                    # Additionne tous les postes d'une même dernière journée (A6).
+                    derniere_date = entrees[-1][0]
+                    lignes_dernier_jour = [
+                        ligne for d, ligne in entrees if d == derniere_date
+                    ]
+                    base_dernier_jour = min(
+                        (ligne.get("cumul_veille") or 0) for ligne in lignes_dernier_jour
+                    )
+                    somme_dernier_jour = sum(
+                        (ligne.get("quantite_jour") or 0) for ligne in lignes_dernier_jour
+                    )
+                    cumul_periode = (depart.get("cumul_veille") or 0) + sum(
+                        (ligne.get("quantite_jour") or 0) for ligne in lignes
+                    )
+                    cumul_final = max(base_dernier_jour + somme_dernier_jour, cumul_periode)
+                    av_fin = min(100, arrondi(100 * cumul_final / prevue))
             activites.append(
                 {
                     "libelle": arrivee["libelle"],
-                    "mode_mesure": arrivee.get("mode_mesure", "QUANTITE"),
+                    "mode_mesure": mode,
                     "unite": arrivee["unite"],
                     "quantite_prevue": arrivee["quantite_prevue"],
                     "avancement_debut": _avancement_debut_activite(depart),
-                    "avancement_fin": _avancement_fin_activite(arrivee),
+                    "avancement_fin": av_fin,
                     "objectif_gain": arrondi(ecart + pas),
                 }
             )
@@ -283,6 +328,7 @@ def _normaliser_calcul_lu(calcul_brut: dict) -> dict:
 
 def calculer(request, projet, type_, debut: date, fin: date) -> dict:
     """La synthèse calculée maintenant sur les seuls rapports validés et approuvés."""
+    postes_proj = postes_du_projet(projet, min(fin, aujourdhui()))
     lignes = sorted(
         (
             ligne
@@ -291,20 +337,28 @@ def calculer(request, projet, type_, debut: date, fin: date) -> dict:
             )
             if ligne["chantier"]["projet_id"] == str(projet.id)
         ),
-        key=lambda ligne: (ligne["date"], ligne.get("poste") or "JOURNEE"),
+        key=lambda ligne: (
+            ligne["date"],
+            ordre_poste(projet, ligne.get("poste"), postes=postes_proj),
+        ),
     )
     remises = [ligne for ligne in lignes if ligne["statut"] in REMIS]
     validees = [ligne for ligne in lignes if ligne["statut"] in CONSOLIDABLES]
 
     arbre = charger_arbre(projet)
     cal_arbre = _calendrier_autour_arbre(arbre, min(fin, aujourdhui()))
-    cal_periode = calendrier_entreprise(debut, fin)
+    cal_periode = calendrier_projet(projet, debut, fin)
 
+    journaux_valides = sorted(
+        journaux_visibles(request).filter(rapport_id__in=[ligne["id"] for ligne in validees]),
+        key=lambda j: (
+            j.rapport.date_rapport,
+            ordre_poste(projet, j.rapport.poste, j.rapport.date_rapport, postes=postes_proj),
+        ),
+    )
     documents = [
         document(journal, relance_le=None, arbre=arbre, calendrier=cal_arbre)
-        for journal in journaux_visibles(request)
-        .filter(rapport_id__in=[ligne["id"] for ligne in validees])
-        .order_by("rapport__date_rapport")
+        for journal in journaux_valides
     ]
 
     contexte = contexte_projet(projet, min(fin, aujourdhui()))

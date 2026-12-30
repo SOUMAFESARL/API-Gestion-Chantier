@@ -1,12 +1,13 @@
 """La relance d'une ligne du journal : un rapport attendu, ou une signature attendue."""
 
 from django.db import models
+from django.utils.translation import gettext_lazy as _
 
 from apps.core.models import ModeleEntreprise
 
 
 class RelanceJournal(ModeleEntreprise):
-    """Une relance envoyée par e-mail, pour une ligne du journal (un chantier, un rédacteur, un jour).
+    """Une relance envoyée par e-mail pour une ligne du journal (chantier, rédacteur, jour, poste).
 
     Une ligne du journal n'a pas toujours de rapport : quand il manque, il
     n'existe ni `RapportJournalier` ni `JournalChantier` où noter qu'on l'a
@@ -29,6 +30,11 @@ class RelanceJournal(ModeleEntreprise):
         "projets.Projet", on_delete=models.RESTRICT, related_name="relances_journal"
     )
     date_rapport = models.DateField()
+    poste = models.CharField(
+        _("poste / quart"),
+        max_length=30,
+        default="JOURNEE",
+    )
     #: Le rédacteur dont le rapport est attendu ; vide sur un chantier sans rédacteur affecté.
     redacteur = models.ForeignKey(
         "accounts.Utilisateur",
@@ -57,13 +63,13 @@ class RelanceJournal(ModeleEntreprise):
         db_table = "relance_journal"
         constraints = [
             models.UniqueConstraint(
-                fields=["projet", "redacteur", "date_rapport", "jour"],
+                fields=["projet", "redacteur", "date_rapport", "poste", "jour"],
                 condition=models.Q(supprime_le__isnull=True, redacteur__isnull=False),
-                name="uq_relance_journal_ligne_jour",
+                name="uq_relance_journal_ligne_jour_poste",
             ),
             models.UniqueConstraint(
-                fields=["projet", "date_rapport", "jour"],
+                fields=["projet", "date_rapport", "poste", "jour"],
                 condition=models.Q(supprime_le__isnull=True, redacteur__isnull=True),
-                name="uq_relance_journal_ligne_anonyme_jour",
+                name="uq_relance_journal_ligne_anonyme_jour_poste",
             ),
         ]

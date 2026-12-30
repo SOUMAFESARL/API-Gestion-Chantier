@@ -12,16 +12,30 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from django.db.models import Q
 from rest_framework.exceptions import ValidationError
 
 from apps.chantier.models import JournalChantier
+from apps.chantier.services.postes import (
+    infos_poste,
+    memes_postes,
+    normaliser_code_poste,
+    poste_est_matin_ou_journee,
+    poste_est_nuit,
+    postes_du_projet,
+)
 from apps.core.droits import est_dg
 from apps.core.enums import ModeExecution
 from apps.core.permissions import filtrer_queryset_par_affectations
-from apps.projets.models import EquipeChantier, MembreEquipeChantier, PersonneMainOeuvre, Projet
+from apps.projets.models import (
+    CycleRotationEquipe,
+    EquipeChantier,
+    MembreEquipeChantier,
+    PersonneMainOeuvre,
+    Projet,
+)
 from apps.projets.selectors.arbre_api import equipes_par_case
 from apps.projets.services.referentiels import (
     libelle_fonction_equipe,
@@ -213,18 +227,85 @@ def detecter_conflits_equipes(
     rapport_exclu_id=None,
     utilisateur_lecteur=None,
 ) -> list[dict]:
-    """Détecte les pointages simultanés inter-journaux ou en double poste (Jour/Nuit) ce jour."""
+    """Détecte les conflits de pointage et de sécurité :
+
+    - `INTER_JOURNAUX` : même personne pointée le même jour sur un autre rapport ou chantier ;
+    - `DOUBLE_POSTE` : même personne pointée le même jour sur deux postes du même chantier ;
+    - `ENCHAINEMENT_NUIT_MATIN` : même personne enchaînant un poste de nuit de la veille et un
+      poste du matin / journée le lendemain (et réciproquement en saisie rétroactive) ;
+    - `JOUR_OFF_ROTATION` : équipe pointée active (présents ou Manawas) un jour de repos de sa
+      rotation.
+    """
+    poste_norm = normaliser_code_poste(poste)
+    postes_courants = postes_du_projet(projet, jour)
+    info_poste_courant = infos_poste(projet, poste_norm, jour, postes=postes_courants)
+
     par_personne: dict[str, list[str]] = {}
+    equipes_actives_ids: list[str] = []
     for ligne in equipes_saisies or []:
         eid = str(ligne.get("equipe_id") or "")
-        for pid in ligne.get("presents", []):
+        presents = ligne.get("presents", []) or []
+        manawas = bool(ligne.get("manawas_presents")) or ligne.get("nombre_manawas") is not None
+        if eid and (presents or manawas):
+            equipes_actives_ids.append(eid)
+        for pid in presents:
             par_personne.setdefault(str(pid), []).append(eid)
+
+    conflits: list[dict] = []
+
+    # 1) Équipes pointées actives sur un jour OFF de leur cycle de rotation (A1).
+    if equipes_actives_ids:
+        rotations = (
+            CycleRotationEquipe.objects.filter(
+                equipe_id__in=set(equipes_actives_ids),
+                actif=True,
+                supprime_le__isnull=True,
+            )
+            .select_related("equipe")
+        )
+        vus_off: set[str] = set()
+        for rot in rotations:
+            eid = str(rot.equipe_id)
+            if eid in vus_off:
+                continue
+            if not rot.est_en_poste(jour):
+                vus_off.add(eid)
+                conflits.append(
+                    {
+                        "personne_id": "",
+                        "personne_nom": "",
+                        "equipe_id": eid,
+                        "equipe_nom": rot.equipe.nom,
+                        "type": "JOUR_OFF_ROTATION",
+                        "poste": poste_norm,
+                        "poste_libelle": info_poste_courant["libelle"],
+                        "date_autre": jour.isoformat(),
+                        "rapport_id": None,
+                        "projet_id": str(projet.pk),
+                        "projet_nom": projet.nom,
+                        "equipe_autre_nom": rot.equipe.nom,
+                        "confidentiel": False,
+                    }
+                )
+
     if not par_personne:
-        return []
+        return conflits
+
+    est_nuit_courant = poste_est_nuit(projet, poste_norm, jour, postes=postes_courants)
+    est_matin_courant = poste_est_matin_ou_journee(
+        projet, poste_norm, jour, postes=postes_courants
+    )
+    dates_a_verifier = {jour}
+    veille = jour - timedelta(days=1)
+    lendemain = jour + timedelta(days=1)
+    if est_matin_courant:
+        dates_a_verifier.add(veille)
+    if est_nuit_courant:
+        dates_a_verifier.add(lendemain)
 
     qs = (
         JournalChantier.objects.filter(
-            rapport__date_rapport=jour,
+            rapport__date_rapport__in=dates_a_verifier,
             rapport__supprime_le__isnull=True,
         )
         .exclude(rapport__statut="REJETE")
@@ -234,7 +315,10 @@ def detecter_conflits_equipes(
         qs = qs.exclude(rapport_id=rapport_exclu_id)
     elif auteur is not None:
         qs = qs.exclude(
-            rapport__projet=projet, rapport__auteur=auteur, rapport__poste=poste
+            rapport__projet=projet,
+            rapport__auteur=auteur,
+            rapport__date_rapport=jour,
+            rapport__poste=poste_norm,
         )
 
     if auteur is not None:
@@ -243,21 +327,68 @@ def detecter_conflits_equipes(
         qs = qs.exclude(rapport__statut="BROUILLON")
 
     personnes_ids = set(par_personne.keys())
-    collisions: list[tuple[str, JournalChantier, str]] = []
+    collisions: list[tuple[str, JournalChantier, str, str, dict]] = []
     equipes_ids_autres: set[str] = set()
+    postes_cache: dict[tuple[str, date], list[dict]] = {(str(projet.pk), jour): postes_courants}
+
+    def _postes_pour(proj, d: date) -> list[dict]:
+        cle_p = (str(proj.pk), d)
+        if cle_p not in postes_cache:
+            postes_cache[cle_p] = postes_du_projet(proj, d)
+        return postes_cache[cle_p]
 
     for autre in qs:
+        autre_rapport = autre.rapport
+        autre_date = autre_rapport.date_rapport
+        autre_poste = normaliser_code_poste(getattr(autre_rapport, "poste", "JOURNEE"))
+        postes_autre = _postes_pour(autre_rapport.projet, autre_date)
+        info_autre = infos_poste(autre_rapport.projet, autre_poste, autre_date, postes=postes_autre)
+
+        # Ignorer le rapport courant si le même rédacteur a un alias historique le même jour.
+        if (
+            not rapport_exclu_id
+            and auteur is not None
+            and autre_date == jour
+            and str(autre_rapport.projet_id) == str(projet.pk)
+            and autre_rapport.auteur_id == auteur.id
+            and memes_postes(projet, autre_poste, poste_norm, jour, postes=postes_courants)
+        ):
+            continue
+
+        if autre_date == jour:
+            meme_projet = str(autre_rapport.projet_id) == str(projet.pk)
+            meme_poste_meme_proj = meme_projet and memes_postes(
+                projet, autre_poste, poste_norm, jour, postes=postes_courants
+            )
+            type_conflit = (
+                "DOUBLE_POSTE" if meme_projet and not meme_poste_meme_proj else "INTER_JOURNAUX"
+            )
+        elif autre_date == veille and est_matin_courant:
+            if not poste_est_nuit(
+                autre_rapport.projet, autre_poste, autre_date, postes=postes_autre
+            ):
+                continue
+            type_conflit = "ENCHAINEMENT_NUIT_MATIN"
+        elif autre_date == lendemain and est_nuit_courant:
+            if not poste_est_matin_ou_journee(
+                autre_rapport.projet, autre_poste, autre_date, postes=postes_autre
+            ):
+                continue
+            type_conflit = "ENCHAINEMENT_NUIT_MATIN"
+        else:
+            continue
+
         for eq in (autre.saisie or {}).get("equipes", []):
             eid_autre = str(eq.get("equipe_id") or "")
             for pid in eq.get("presents", []):
                 pid_str = str(pid)
                 if pid_str in personnes_ids:
-                    collisions.append((pid_str, autre, eid_autre))
+                    collisions.append((pid_str, autre, eid_autre, type_conflit, info_autre))
                     if eid_autre:
                         equipes_ids_autres.add(eid_autre)
 
     if not collisions:
-        return []
+        return conflits
 
     noms_personnes = {
         str(pk): f"{prenom} {nom}".strip()
@@ -286,19 +417,14 @@ def detecter_conflits_equipes(
     else:
         projets_visibles_ids = None
 
-    conflits: list[dict] = []
-    vus: set[tuple[str, str]] = set()
-    for pid, autre_journal, eid_autre in collisions:
+    vus: set[tuple[str, str, str]] = set()
+    for pid, autre_journal, eid_autre, type_conflit, info_autre in collisions:
         autre_rapport = autre_journal.rapport
-        cle = (pid, str(autre_rapport.id))
+        cle = (pid, str(autre_rapport.id), type_conflit)
         if cle in vus:
             continue
         vus.add(cle)
-        meme_projet = str(autre_rapport.projet_id) == str(projet.pk)
-        poste_autre = getattr(autre_rapport, "poste", "JOURNEE") or "JOURNEE"
-        type_conflit = (
-            "DOUBLE_POSTE" if meme_projet and poste_autre != poste else "INTER_JOURNAUX"
-        )
+        poste_autre = normaliser_code_poste(getattr(autre_rapport, "poste", "JOURNEE"))
         autorise = (
             peut_tout_lire
             or projets_visibles_ids is None
@@ -308,8 +434,12 @@ def detecter_conflits_equipes(
             {
                 "personne_id": pid,
                 "personne_nom": noms_personnes.get(pid, ""),
+                "equipe_id": None,
+                "equipe_nom": "",
                 "type": type_conflit,
                 "poste": poste_autre,
+                "poste_libelle": info_autre["libelle"],
+                "date_autre": autre_rapport.date_rapport.isoformat(),
                 "rapport_id": str(autre_rapport.id) if autorise else None,
                 "projet_id": str(autre_rapport.projet_id) if autorise else None,
                 "projet_nom": autre_rapport.projet.nom if autorise else "",

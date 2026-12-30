@@ -4,6 +4,8 @@ Les réponses sont construites par les services (`listes_modeles`, `tableau_dema
 `selectors.arbre_api`) ; ces sérialiseurs valident ce qui entre et documentent le contrat.
 """
 
+import re
+
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
@@ -39,6 +41,28 @@ __all__ = [
 ]
 
 ORIGINES = [("PLATEFORME", "Plateforme"), ("ENTREPRISE", "Entreprise")]
+_CODE_POSTE_RE = re.compile(r"^[A-Z0-9_-]{1,30}$")
+
+
+def _normaliser_postes_autorises(valeur):
+    if valeur is None:
+        return []
+    resultat = []
+    vus = set()
+    for brut in valeur:
+        code = str(brut or "").strip().upper()
+        if not code:
+            continue
+        if code == "JOUR":
+            code = "JOURNEE"
+        if not _CODE_POSTE_RE.match(code):
+            raise serializers.ValidationError(
+                "Code de poste invalide (lettres majuscules, chiffres, « _ » ou « - »)."
+            )
+        if code not in vus:
+            vus.add(code)
+            resultat.append(code)
+    return resultat
 
 
 class ReferenceSerializer(serializers.Serializer):
@@ -135,6 +159,9 @@ class ModeleEnregistrementSerializer(serializers.Serializer):
     niveaux = NiveauGabaritSerializer(many=True)
     lignes = serializers.ListField(child=LigneField(), allow_empty=True)
 
+    def validate_postes_autorises(self, value):
+        return _normaliser_postes_autorises(value)
+
     def validate(self, attrs):
         return _valider_defauts_dans_types(attrs)
 
@@ -150,6 +177,9 @@ class ModeleModificationPartielleSerializer(serializers.Serializer):
     )
     niveaux = NiveauGabaritSerializer(many=True, required=False)
     lignes = serializers.ListField(child=LigneField(), allow_empty=True, required=False)
+
+    def validate_postes_autorises(self, value):
+        return _normaliser_postes_autorises(value)
 
     def validate(self, attrs):
         return _valider_defauts_dans_types(attrs)
@@ -175,6 +205,12 @@ class ElementCreationSerializer(serializers.Serializer):
     )
     poids_nul = serializers.BooleanField(required=False, default=False)
     suivre_au_journal = serializers.BooleanField(required=False, allow_null=True)
+    postes_autorises = serializers.ListField(
+        child=serializers.CharField(max_length=30),
+        required=False,
+        allow_empty=True,
+        allow_null=True,
+    )
     mode_mesure = serializers.ChoiceField(choices=ModeMesure.choices, required=False)
     unite = serializers.ChoiceField(
         choices=UniteMesure.choices, required=False, allow_blank=True, allow_null=True
@@ -193,6 +229,9 @@ class ElementCreationSerializer(serializers.Serializer):
     titulaire_id = serializers.UUIDField(required=False, allow_null=True)
     motif = serializers.CharField(required=False, allow_blank=True, default="")
 
+    def validate_postes_autorises(self, value):
+        return _normaliser_postes_autorises(value)
+
     def validate(self, attrs):
         debut, fin = attrs.get("date_debut_prevue"), attrs.get("date_fin_prevue")
         if debut and fin and fin < debut:
@@ -208,6 +247,12 @@ class ElementModificationSerializer(serializers.Serializer):
     nature = serializers.ChoiceField(choices=NatureElement.choices, required=False)
     poids_nul = serializers.BooleanField(required=False)
     suivre_au_journal = serializers.BooleanField(required=False)
+    postes_autorises = serializers.ListField(
+        child=serializers.CharField(max_length=30),
+        required=False,
+        allow_empty=True,
+        allow_null=True,
+    )
     ordre = serializers.IntegerField(required=False, min_value=0)
     mode_mesure = serializers.ChoiceField(choices=ModeMesure.choices, required=False)
     unite = serializers.ChoiceField(choices=UniteMesure.choices, required=False, allow_null=True)
@@ -222,6 +267,9 @@ class ElementModificationSerializer(serializers.Serializer):
     )
     titulaire_id = serializers.UUIDField(required=False, allow_null=True)
     motif = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_postes_autorises(self, value):
+        return _normaliser_postes_autorises(value)
 
 
 class PlanificationSerializer(serializers.Serializer):
@@ -391,6 +439,9 @@ class DependanceCreationSerializer(serializers.Serializer):
         max_value=3650,
         help_text=_("Décalage signé en jours ouvrés (positif : attente, négatif : avance)."),
     )
+
+    def validate_postes_autorises(self, value):
+        return _normaliser_postes_autorises(value)
 
     def validate(self, attrs):
         if bool(attrs.get("predecesseur_id")) == bool(attrs.get("successeur_id")):

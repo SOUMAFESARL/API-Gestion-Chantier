@@ -151,6 +151,54 @@ def _avertir_membre(equipe, personne, debut, fin, exclure=None) -> list[dict]:
     return avertissements
 
 
+def _appliquer_poste_equipe(equipe: EquipeChantier, poste_travail: str | None) -> None:
+    """Règle le poste de travail d'une équipe (vide = transversale / tous postes)."""
+    from apps.chantier.services.postes import infos_poste, normaliser_code_poste
+    from apps.projets.models import CycleRotationEquipe
+
+    brut = str(poste_travail or "").strip().upper()
+    rot = CycleRotationEquipe.objects.filter(equipe=equipe, supprime_le__isnull=True).first()
+    if not brut:
+        if rot is not None:
+            rot.poste_travail = ""
+            if (rot.jours_off or 0) <= 0:
+                rot.actif = False
+            rot.save(update_fields=["poste_travail", "actif", "modifie_le"])
+        return
+
+    code = normaliser_code_poste(brut)
+    info = infos_poste(equipe.projet, code)
+    code_stocke = info.get("code_brut") or info["code"]
+    if rot is None:
+        CycleRotationEquipe.objects.create(
+            equipe=equipe,
+            actif=True,
+            poste_travail=code_stocke,
+            heure_debut=info["debut"],
+            heure_fin=info["fin"],
+            chevauche_minuit=bool(info.get("chevauche_minuit")),
+            jours_on=5,
+            jours_off=0,
+            date_reference=None,
+        )
+    else:
+        rot.actif = True
+        rot.poste_travail = code_stocke
+        rot.heure_debut = info["debut"]
+        rot.heure_fin = info["fin"]
+        rot.chevauche_minuit = bool(info.get("chevauche_minuit"))
+        rot.save(
+            update_fields=[
+                "actif",
+                "poste_travail",
+                "heure_debut",
+                "heure_fin",
+                "chevauche_minuit",
+                "modifie_le",
+            ]
+        )
+
+
 @transaction.atomic
 def creer_equipe(
     projet,
@@ -158,6 +206,7 @@ def creer_equipe(
     nom: str,
     corps_etat: str = "",
     entreprise_partenaire=None,
+    poste_travail: str | None = None,
     membres: list[dict] | None = None,
     element_ids: list | None = None,
     createur=None,
@@ -175,6 +224,8 @@ def creer_equipe(
         entreprise_partenaire=entreprise_partenaire,
         cree_par=createur,
     )
+    if poste_travail:
+        _appliquer_poste_equipe(equipe, poste_travail)
     avertissements = []
     if sum(1 for m in membres or [] if m.get("est_chef")) > 1:
         raise ErreurMetier("Une équipe n'a qu'un seul chef.")
@@ -248,6 +299,8 @@ def modifier_equipe(equipe: EquipeChantier, *, donnees: dict) -> tuple[EquipeCha
         equipe.est_actif = bool(donnees["est_actif"])
         champs.append("est_actif")
     equipe.save(update_fields=champs)
+    if "poste_travail" in donnees:
+        _appliquer_poste_equipe(equipe, donnees["poste_travail"])
     return equipe, avertissements
 
 

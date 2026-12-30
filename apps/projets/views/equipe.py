@@ -94,7 +94,9 @@ class BaseEquipeView(APIView):
 
 
 def equipes_projet(projet):
-    return projet.equipes.select_related("entreprise_partenaire").prefetch_related(
+    return projet.equipes.select_related(
+        "entreprise_partenaire", "cycle_rotation", "projet"
+    ).prefetch_related(
         "membres__personne__entreprise_partenaire",
         "membres__personne__utilisateur__role",
         "affectations_elements__element__niveau",
@@ -172,6 +174,7 @@ class ProjetEquipeListCreateView(BaseEquipeView):
             nom=v["nom"],
             corps_etat=v["corps_etat"],
             entreprise_partenaire=v["entreprise_partenaire_id"],
+            poste_travail=v.get("poste_travail") or None,
             membres=membres_developpes,
             element_ids=v["element_ids"],
             createur=request.user,

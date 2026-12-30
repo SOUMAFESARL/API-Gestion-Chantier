@@ -108,6 +108,32 @@ class Arbre:
                 return case.titulaire
         return None
 
+    def postes_autorises_porteur(self, element):
+        """La case (ou plus proche ancêtre) qui définit explicitement des postes autorisés."""
+        for case in [element, *reversed(self.ancetres(element))]:
+            val = getattr(case, "postes_autorises", None) or []
+            if isinstance(val, list) and len(val) > 0:
+                return case
+        return None
+
+    def postes_autorises_effectifs(self, element) -> list[str]:
+        """Codes de postes normalisés actifs sur `element` ; vide = hérite de tout le chantier."""
+        porteur = self.postes_autorises_porteur(element)
+        if porteur is None:
+            return []
+        resultat: list[str] = []
+        vus: set[str] = set()
+        for brut in porteur.postes_autorises or []:
+            code = str(brut or "").strip().upper()
+            if not code:
+                continue
+            if code == "JOUR":
+                code = "JOURNEE"
+            if code not in vus:
+                vus.add(code)
+                resultat.append(code)
+        return resultat
+
     # --- État -----------------------------------------------------------------------------
     def commence(self, element) -> bool:
         """Au moins une feuille en dessous porte une mesure (§1)."""

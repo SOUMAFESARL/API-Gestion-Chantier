@@ -115,6 +115,12 @@ def representer_case(
     titulaire_effectif = arbre.titulaire(element)
     titulaire_direct = element.titulaire if element.titulaire_id else None
     porteur, liste_equipes = effectives.get(element.pk, (None, []))
+    porteur_postes = arbre.postes_autorises_porteur(element)
+    postes_directs = [
+        ("JOURNEE" if str(c).strip().upper() == "JOUR" else str(c).strip().upper())
+        for c in (getattr(element, "postes_autorises", None) or [])
+        if str(c or "").strip()
+    ]
     donnees = {
         **base,
         "code": element.code,
@@ -127,6 +133,13 @@ def representer_case(
                 for c in (element, *arbre.ancetres(element))
             )
             and element.nature != "ETUDE"
+        ),
+        "postes_autorises": postes_directs,
+        "postes_autorises_effectifs": arbre.postes_autorises_effectifs(element),
+        "postes_autorises_herites_de": (
+            str(porteur_postes.pk)
+            if porteur_postes is not None and porteur_postes.pk != element.pk
+            else None
         ),
         "ordre": element.ordre,
         "est_actif": element.est_actif,

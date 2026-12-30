@@ -851,8 +851,9 @@ def _grille_identification(
     h_fin = doc_data.get("heure_fin") or ""
     horaires = f"{h_deb} — {h_fin}" if h_deb and h_fin else "—"
     poste_code = doc_data.get("poste") or "JOURNEE"
+    poste_lib = doc_data.get("poste_libelle") or _POSTES.get(poste_code, poste_code)
     if poste_code != "JOURNEE":
-        horaires = f"{horaires} ({_POSTES.get(poste_code, poste_code)})"
+        horaires = f"{horaires} ({poste_lib})"
     statut_code = doc_data.get("statut") or "NON_SOUMIS"
     statut_lib, statut_ton = _SITUATIONS.get(statut_code, ("Non soumis", "neutre"))
 
@@ -1094,6 +1095,7 @@ def _section_meteo(
 ) -> list[Any]:
     meteo = doc_data.get("meteo") or {}
     poste = doc_data.get("poste") or "JOURNEE"
+    poste_famille = doc_data.get("poste_famille") or poste
     matin = _METEOS.get(meteo.get("matin", ""), meteo.get("matin") or "—")
     aprem = _METEOS.get(meteo.get("apres_midi", ""), meteo.get("apres_midi") or "—")
     nuit = _METEOS.get(meteo.get("nuit", ""), meteo.get("nuit") or "—")
@@ -1101,9 +1103,14 @@ def _section_meteo(
     cond_lib, cond_ton = _CONDITIONS.get(cond_code, (cond_code or "—", "neutre"))
 
     gap = 6
+    est_nuit = (
+        poste_famille == "NUIT"
+        or poste == "NUIT"
+        or (bool(meteo.get("nuit")) and not meteo.get("matin") and not meteo.get("apres_midi"))
+    )
     cartes_specs = (
         [("Nuit", Paragraph(_esc(nuit), st["td_bold"]))]
-        if poste == "NUIT" or meteo.get("nuit")
+        if est_nuit
         else [
             ("Matin", Paragraph(_esc(matin), st["td_bold"])),
             ("Après-midi", Paragraph(_esc(aprem), st["td_bold"])),

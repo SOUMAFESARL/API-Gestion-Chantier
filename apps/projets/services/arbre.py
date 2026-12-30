@@ -273,6 +273,8 @@ def ajouter_element(
     for champ_texte in ("code", "unite", "mode_execution", "type_bordereau"):
         if champ_texte in champs and champs[champ_texte] is None:
             champs[champ_texte] = ""
+    if "postes_autorises" in champs:
+        champs["postes_autorises"] = list(champs["postes_autorises"] or [])
     nature_demandee = champs.pop("nature", None)
     if parent is not None and parent.nature == NatureElement.ETUDE:
         if nature_demandee is not None and nature_demandee != NatureElement.ETUDE:
@@ -421,12 +423,15 @@ def modifier_element(
         "nature",
         "poids_nul",
         "suivre_au_journal",
+        "postes_autorises",
     ):
         if nom not in donnees:
             continue
         valeur = donnees[nom]
         if valeur is None and nom in {"mode_execution", "type_bordereau", "unite"}:
             valeur = ""
+        elif nom == "postes_autorises":
+            valeur = list(valeur or [])
         if valeur != getattr(element, nom):
             avant[nom] = _serialisable(getattr(element, nom))
             setattr(element, nom, valeur)

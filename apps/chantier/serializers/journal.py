@@ -5,6 +5,25 @@ from collections.abc import Mapping
 from drf_spectacular.utils import extend_schema_serializer
 from rest_framework import serializers as s
 
+from apps.chantier.services.postes import CODE_POSTE_RE, normaliser_code_poste
+
+
+class PosteCodeField(s.CharField):
+    """Code de poste du chantier (`JOURNEE`, `MATIN`, `APRES_MIDI`, `NUIT`, `POSTE_3`, ...)."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("max_length", 30)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, data):
+        brut = super().to_internal_value(data)
+        norm = normaliser_code_poste(brut)
+        if not CODE_POSTE_RE.match(norm):
+            raise s.ValidationError(
+                "Code de poste invalide (lettres, chiffres, tirets ou underscores, 30 car. max)."
+            )
+        return norm
+
 
 class StrictSerializer(s.Serializer):
     def to_internal_value(self, data):
@@ -274,7 +293,7 @@ class PrevisionSerializer(StrictSerializer):
 class SaisieJournalSerializer(StrictSerializer):
     projet_id = s.UUIDField()
     date = s.DateField()
-    poste = s.ChoiceField(choices=POSTES, required=False, default="JOURNEE")
+    poste = PosteCodeField(required=False, default="JOURNEE")
     heure_debut = texte(5)
     heure_fin = texte(5)
     arret = ArretSerializer(required=False, allow_null=True, default=None)
@@ -309,7 +328,7 @@ class SynchronisationJournalSerializer(StrictSerializer):
 class FiltresJournalSerializer(StrictSerializer):
     projet = s.UUIDField(required=False)
     date = s.DateField(required=False)
-    poste = s.ChoiceField(choices=POSTES, required=False)
+    poste = PosteCodeField(required=False)
     date_debut = s.DateField(required=False)
     date_fin = s.DateField(required=False)
     auteur = s.CharField(required=False)
@@ -351,7 +370,7 @@ class SignatureJournalSerializer(StrictSerializer):
 class VerificationConflitsSerializer(StrictSerializer):
     projet_id = s.UUIDField()
     date = s.DateField()
-    poste = s.ChoiceField(choices=POSTES, required=False, default="JOURNEE")
+    poste = PosteCodeField(required=False, default="JOURNEE")
     rapport_id = s.UUIDField(required=False, allow_null=True, default=None)
     equipes = EquipeJourSerializer(many=True, required=False, default=list, max_length=100)
 

@@ -343,7 +343,7 @@ class CycleRotationEquipeSerializer(serializers.ModelSerializer):
 
 class CycleRotationEquipeUpdateSerializer(serializers.Serializer):
     actif = serializers.BooleanField(required=False)
-    poste_travail = serializers.CharField(max_length=30, required=False)
+    poste_travail = serializers.CharField(max_length=30, required=False, allow_blank=True)
     heure_debut = serializers.CharField(max_length=5, required=False)
     heure_fin = serializers.CharField(max_length=5, required=False)
     chevauche_minuit = serializers.BooleanField(required=False)

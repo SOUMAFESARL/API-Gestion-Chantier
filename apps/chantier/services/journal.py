@@ -344,10 +344,13 @@ def migrer_saisie_ancienne(existante: Mapping | None) -> dict:
 
     if isinstance(d.get("arret"), Mapping):
         arret = dict(d["arret"])
-        if arret.get("motif") not in MOTIFS_ARRET:
+        motif_brut = arret.get("motif") or ""
+        if motif_brut and motif_brut not in MOTIFS_ARRET:
             ancienne_precision = arret.get("precision") or ""
             arret["motif"] = "AUTRE"
             arret["precision"] = ancienne_precision or "Arrêt de chantier"
+        else:
+            arret["motif"] = motif_brut
         d["arret"] = arret
 
     # Fusionner d'éventuelles lignes historiques de `production` dans `activites`
@@ -899,6 +902,11 @@ def valider_soumission(
     conflits: list[dict] = []
 
     if saisie["arret"]:
+        exiger(
+            bool((saisie["arret"].get("motif") or "").strip()),
+            "arret",
+            "Choisissez le motif de l'arrêt.",
+        )
         exiger(
             saisie["arret"]["motif"] != "AUTRE" or bool(saisie["arret"]["precision"].strip()),
             "arret",

@@ -104,7 +104,7 @@ class MeteoSerializer(StrictSerializer):
 
 
 class ArretSerializer(StrictSerializer):
-    motif = s.ChoiceField(choices=MOTIFS_ARRET)
+    motif = s.ChoiceField(choices=MOTIFS_ARRET, allow_blank=True, required=False, default="")
     precision = texte()
 
 

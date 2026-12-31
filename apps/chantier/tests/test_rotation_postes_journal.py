@@ -880,3 +880,320 @@ def test_poste_equipe_direct_creation_et_option_transversale(db, entreprise_demo
         eq_n2 = next(e for e in prep_n2["equipes"] if e["equipe_id"] == str(eq_matin.id))
         assert eq_n2["correspond_au_poste"] is True
 
+
+@pytest.mark.entreprise
+def test_permission_rotation_taches_defaut_cp_et_controle_api(db, entreprise_demo):
+    """Seul un rôle doté de `projets.gerer_rotation_taches` (CP par défaut) change la rotation."""
+    c = _monter_chantier("Chantier Droits Rotation")
+    mod_projets = CatalogueModule.objects.get(code="projets")
+    perm_rot = CataloguePermission.objects.get(code="projets.gerer_rotation_taches")
+    perm_dec = CataloguePermission.objects.get(code="projets.decouper")
+
+    # 1) CP dispose par défaut de `projets.gerer_rotation_taches`, pas CT ni CC
+    rmp_cp = RoleModulePermission.objects.get(
+        role=c["cp"].role, module_catalogue=mod_projets, supprime_le__isnull=True
+    )
+    rmp_ct = RoleModulePermission.objects.get(
+        role=c["ct"].role, module_catalogue=mod_projets, supprime_le__isnull=True
+    )
+    assert rmp_cp.permissions_catalogue.filter(pk=perm_rot.pk).exists()
+    assert not rmp_ct.permissions_catalogue.filter(pk=perm_rot.pk).exists()
+
+    # Même si CT a `projets.decouper`, il reste bloqué en 403 sur la rotation d'une tâche
+    rmp_ct.permissions_catalogue.add(perm_dec)
+
+    client_ct = APIClient()
+    client_ct.credentials(HTTP_AUTHORIZATION=f"Bearer {emettre_jetons(c['ct'])['access']}")
+    client_cp = APIClient()
+    client_cp.credentials(HTTP_AUTHORIZATION=f"Bearer {emettre_jetons(c['cp'])['access']}")
+
+    resp_ct_patch = client_ct.patch(
+        f"/api/v1/elements/{c['tache'].id}/",
+        {"regime_rotation": "3X8"},
+        format="json",
+    )
+    assert resp_ct_patch.status_code == 403
+
+    resp_ct_post = client_ct.post(
+        f"/api/v1/projets/{c['projet'].id}/elements/",
+        {"parent_id": str(c["lot"].id), "libelle": "Tâche 2x8 CT", "regime_rotation": "2X8"},
+        format="json",
+    )
+    assert resp_ct_post.status_code == 403
+
+    # 2) CP passe la tâche en 3x8 : les 3 postes sont générés automatiquement
+    resp_cp_patch = client_cp.patch(
+        f"/api/v1/elements/{c['tache'].id}/",
+        {"regime_rotation": "3X8"},
+        format="json",
+    )
+    assert resp_cp_patch.status_code == 200
+    body = resp_cp_patch.json()
+    assert body["regime_rotation"] == "3X8"
+    assert body["regime_rotation_effectif"] == "3X8"
+    assert [p["code"] for p in body["postes_travail"]] == ["MATIN", "APRES_MIDI", "NUIT"]
+
+    # 3) Une fois la permission accordée à CT, il peut aussi créer/modifier la rotation
+    with contexte_entreprise(entreprise_demo):
+        rmp_ct.permissions_catalogue.add(perm_rot)
+    resp_ct_ok = client_ct.post(
+        f"/api/v1/projets/{c['projet'].id}/elements/",
+        {"parent_id": str(c["lot"].id), "libelle": "Tâche 2x8 autorisée", "regime_rotation": "2X8"},
+        format="json",
+    )
+    assert resp_ct_ok.status_code == 201
+    assert [p["code"] for p in resp_ct_ok.json()["postes_travail"]] == ["MATIN", "APRES_MIDI"]
+
+
+@pytest.mark.entreprise
+def test_surcharge_regime_tache_sur_chantier_standard_heritage_et_journal(db, entreprise_demo):
+    """Sur un chantier standard, une tâche en 3x8 ou personnalisé active ses propres postes."""
+    from apps.projets.selectors.arbre_api import representer_arbre
+    from apps.projets.services.arbre import modifier_element
+
+    c = _monter_chantier("Chantier Standard + Tâche 3x8")
+    CalendrierProjet.objects.create(
+        projet=c["projet"],
+        herite_entreprise=False,
+        regime_rotation="STANDARD",
+    )
+    niv_lot = c["lot"].niveau
+    niv_tache = c["tache"].niveau
+
+    lot_beton = Element.objects.create(
+        projet=c["projet"],
+        niveau=niv_lot,
+        code="LOT-BETON",
+        libelle="Bétonnage continu",
+        mode_execution=ModeExecution.REGIE,
+        date_debut_prevue=date(2026, 10, 1),
+        date_fin_prevue=date(2026, 12, 31),
+    )
+    tache_beton = Element.objects.create(
+        projet=c["projet"],
+        parent=lot_beton,
+        niveau=niv_tache,
+        code="B.1",
+        libelle="Coulage radier",
+        mode_mesure=ModeMesure.QUANTITE,
+        unite="m3",
+        quantite_prevue=Decimal("200.000"),
+        montant=4_000_000_00,
+        date_debut_prevue=date(2026, 10, 1),
+        date_fin_prevue=date(2026, 12, 31),
+    )
+
+    modifier_element(lot_beton, donnees={"regime_rotation": "3X8"}, auteur=c["cp"])
+
+    mardi = date(2026, 10, 27)
+    p_ctx = _patch_jour(mardi)
+    with p_ctx[0], p_ctx[1], p_ctx[2], p_ctx[3], p_ctx[4], p_ctx[5], p_ctx[6]:
+        # 1) Héritage exposé dans l'arbre API
+        arbre_api = representer_arbre(c["projet"], c["cp"])
+        lot_api = next(n for n in arbre_api["cases"] if n["id"] == str(lot_beton.id))
+        tache_api = lot_api["enfants"][0]
+        assert lot_api["regime_rotation"] == "3X8"
+        assert tache_api["regime_rotation"] == ""
+        assert tache_api["regime_rotation_effectif"] == "3X8"
+        assert tache_api["regime_rotation_herite_de"] == str(lot_beton.id)
+        assert [p["code"] for p in tache_api["postes_travail_effectifs"]] == [
+            "MATIN",
+            "APRES_MIDI",
+            "NUIT",
+        ]
+
+        # 2) Préparation du poste MATIN : horaires exacts 06:00-14:00 et filtrage des tâches
+        prep_matin = preparation(c["projet"], mardi, utilisateur=c["cc"], poste="MATIN")
+        assert {p["code"] for p in prep_matin["postes_travail"]} == {
+            "JOURNEE",
+            "MATIN",
+            "APRES_MIDI",
+            "NUIT",
+        }
+        assert prep_matin["horaires_defaut"] == {
+            "heure_debut": "06:00",
+            "heure_fin": "14:00",
+            "chevauche_minuit": False,
+        }
+        acts_m = {a["activite_id"]: a for a in prep_matin["activites"]}
+        assert acts_m[str(tache_beton.id)]["correspond_au_poste"] is True
+        assert acts_m[str(c["tache"].id)]["correspond_au_poste"] is False
+
+        # 3) Préparation du poste JOURNEE : seule la tâche standard correspond
+        prep_jour = preparation(c["projet"], mardi, utilisateur=c["cc"], poste="JOURNEE")
+        acts_j = {a["activite_id"]: a for a in prep_jour["activites"]}
+        assert acts_j[str(c["tache"].id)]["correspond_au_poste"] is True
+        assert acts_j[str(tache_beton.id)]["correspond_au_poste"] is False
+
+        # 4) Revenir à l'héritage (`regime_rotation=""`) remet tout en STANDARD
+        modifier_element(lot_beton, donnees={"regime_rotation": ""}, auteur=c["cp"])
+        prep_apres = preparation(c["projet"], mardi, utilisateur=c["cc"])
+        assert [p["code"] for p in prep_apres["postes_travail"]] == ["JOURNEE"]
+
+
+@pytest.mark.entreprise
+def test_duree_activation_tache_au_journal_et_relances(db, entreprise_demo):
+    """Les postes d'une tâche ne sont attendus et relancés que pendant sa période active."""
+    from apps.projets.services.arbre import cloturer_feuille, modifier_element
+
+    c = _monter_chantier("Chantier Durée Activation")
+    CalendrierProjet.objects.create(
+        projet=c["projet"],
+        herite_entreprise=False,
+        regime_rotation="STANDARD",
+    )
+    niv_lot = c["lot"].niveau
+    niv_tache = c["tache"].niveau
+    lot_nuit = Element.objects.create(
+        projet=c["projet"],
+        niveau=niv_lot,
+        code="LOT-NUIT",
+        libelle="Bétonnage urgent",
+        mode_execution=ModeExecution.REGIE,
+        date_debut_prevue=date(2026, 11, 10),
+        date_fin_prevue=date(2026, 11, 13),
+    )
+    tache_nuit = Element.objects.create(
+        projet=c["projet"],
+        parent=lot_nuit,
+        niveau=niv_tache,
+        code="N.1",
+        libelle="Coulage pont",
+        mode_mesure=ModeMesure.QUANTITE,
+        unite="m3",
+        quantite_prevue=Decimal("50.000"),
+        montant=3_000_000_00,
+        date_debut_prevue=date(2026, 11, 10),
+        date_fin_prevue=date(2026, 11, 13),
+    )
+    modifier_element(tache_nuit, donnees={"regime_rotation": "3X8"}, auteur=c["cp"])
+
+    avant = date(2026, 11, 5)  # Jeudi : avant le 10 nov
+    pendant = date(2026, 11, 11)  # Mercredi : dans la fenêtre 10..13 nov
+    retard = date(2026, 11, 16)  # Lundi : dépassé mais démarré et non clôturé
+    lendemain_cloture = date(2026, 11, 17)  # Mardi : lendemain de clôture
+    surlendemain = date(2026, 11, 18)  # Mercredi : 2 jours après clôture
+
+    req = RequestFactory().get("/")
+    req.user = c["cp"]
+
+    # 1) Avant le début (5 nov) : seul JOURNEE est attendu, zéro relance MATIN à 14:15
+    p_avant = _patch_jour(avant)
+    with (
+        p_avant[0],
+        p_avant[1],
+        p_avant[2],
+        p_avant[3],
+        p_avant[4],
+        p_avant[5],
+        p_avant[6],
+        patch("apps.chantier.services.relance.envoyer", return_value=True),
+    ):
+        lignes_avant = journal_periode(req, avant, avant, projet_id=c["projet"].id)
+        assert {ligne["poste"] for ligne in lignes_avant} == {"JOURNEE"}
+        bilan = relancer_rapports_manquants(
+            jour=avant, respecter_horaire=True, heure_courante="14:15"
+        )
+        assert bilan["relances"] == 0
+
+    # 2) Pendant la période (11 nov) : 3x8 + JOURNEE attendus, MATIN relancé à 14:15
+    p_pend = _patch_jour(pendant)
+    with (
+        p_pend[0],
+        p_pend[1],
+        p_pend[2],
+        p_pend[3],
+        p_pend[4],
+        p_pend[5],
+        p_pend[6],
+        patch("apps.chantier.services.relance.envoyer", return_value=True),
+    ):
+        lignes_pend = journal_periode(req, avant, pendant, projet_id=c["projet"].id)
+        postes_le_5 = {
+            ligne["poste"] for ligne in lignes_pend if ligne["date"] == avant.isoformat()
+        }
+        postes_le_11 = {
+            ligne["poste"] for ligne in lignes_pend if ligne["date"] == pendant.isoformat()
+        }
+        assert postes_le_5 == {"JOURNEE"}
+        assert postes_le_11 == {"JOURNEE", "MATIN", "APRES_MIDI", "NUIT"}
+
+        bilan_pend = relancer_rapports_manquants(
+            jour=pendant, respecter_horaire=True, heure_courante="14:15"
+        )
+        assert bilan_pend["relances"] >= 1
+        assert RelanceJournal.objects.filter(
+            projet=c["projet"], date_rapport=pendant, poste="MATIN"
+        ).exists()
+
+    # 3) En retard mais commencée et non clôturée (16 nov) : 3x8 reste actif
+    Element.objects.filter(pk=tache_nuit.pk).update(
+        quantite_realisee=Decimal("30.000"),
+        date_debut_reelle=date(2026, 11, 10),
+    )
+    p_ret = _patch_jour(retard)
+    with p_ret[0], p_ret[1], p_ret[2], p_ret[3], p_ret[4], p_ret[5], p_ret[6]:
+        lignes_ret = journal_periode(req, retard, retard, projet_id=c["projet"].id)
+        assert {ligne["poste"] for ligne in lignes_ret} == {
+            "JOURNEE",
+            "MATIN",
+            "APRES_MIDI",
+            "NUIT",
+        }
+
+        # Clôture de la tâche le 16 nov
+        tache_nuit.refresh_from_db()
+        cloturer_feuille(tache_nuit, auteur=c["cp"])
+        Element.objects.filter(pk=tache_nuit.pk).update(date_fin_reelle=retard)
+
+    # 4) Lendemain de clôture (17 nov) : JOURNEE le 17, mais NUIT du 16 relancé à 06:15
+    p_lend = _patch_jour(lendemain_cloture)
+    with (
+        p_lend[0],
+        p_lend[1],
+        p_lend[2],
+        p_lend[3],
+        p_lend[4],
+        p_lend[5],
+        p_lend[6],
+        patch("apps.chantier.services.relance.envoyer", return_value=True),
+    ):
+        lignes_lend = journal_periode(req, retard, lendemain_cloture, projet_id=c["projet"].id)
+        assert {
+            ligne["poste"] for ligne in lignes_lend if ligne["date"] == retard.isoformat()
+        } == {
+            "JOURNEE",
+            "MATIN",
+            "APRES_MIDI",
+            "NUIT",
+        }
+        assert {
+            ligne["poste"]
+            for ligne in lignes_lend
+            if ligne["date"] == lendemain_cloture.isoformat()
+        } == {"JOURNEE"}
+        bilan_0615 = relancer_rapports_manquants(
+            jour=lendemain_cloture, respecter_horaire=True, heure_courante="06:15"
+        )
+        assert bilan_0615["relances"] == 1
+        assert RelanceJournal.objects.filter(
+            projet=c["projet"], date_rapport=retard, poste="NUIT"
+        ).exists()
+
+    # 5) Surlendemain (18 nov) à 06:15 : la veille (17 nov) n'avait plus de nuit -> 0 relance
+    p_sur = _patch_jour(surlendemain)
+    with (
+        p_sur[0],
+        p_sur[1],
+        p_sur[2],
+        p_sur[3],
+        p_sur[4],
+        p_sur[5],
+        p_sur[6],
+        patch("apps.chantier.services.relance.envoyer", return_value=True),
+    ):
+        bilan_sur = relancer_rapports_manquants(
+            jour=surlendemain, respecter_horaire=True, heure_courante="06:15"
+        )
+        assert bilan_sur["relances"] == 0
+

@@ -270,9 +270,11 @@ def ajouter_element(
     niveau = _niveau_pour_enfant(arbre, niveaux, parent, niveau)
     _verifier_nom_libre(projet, parent, libelle)
     ordre = champs.pop("ordre", None) or (len(arbre.enfants(parent)) + 1)
-    for champ_texte in ("code", "unite", "mode_execution", "type_bordereau"):
+    for champ_texte in ("code", "unite", "mode_execution", "type_bordereau", "regime_rotation"):
         if champ_texte in champs and champs[champ_texte] is None:
             champs[champ_texte] = ""
+    if "postes_travail" in champs:
+        champs["postes_travail"] = list(champs["postes_travail"] or [])
     if "postes_autorises" in champs:
         champs["postes_autorises"] = list(champs["postes_autorises"] or [])
     nature_demandee = champs.pop("nature", None)
@@ -292,6 +294,9 @@ def ajouter_element(
     suivre_demande = champs.pop("suivre_au_journal", None)
     if nature_finale == NatureElement.ETUDE:
         champs["suivre_au_journal"] = False
+        champs["regime_rotation"] = ""
+        champs["postes_travail"] = []
+        champs["postes_autorises"] = []
     elif suivre_demande is not None:
         champs["suivre_au_journal"] = bool(suivre_demande)
     else:
@@ -414,6 +419,33 @@ def modifier_element(
         raise ErreurMetier(
             "Une tâche classée en Étude ne peut pas être suivie dans le journal de chantier."
         )
+    if nature_effective == NatureElement.ETUDE and (
+        donnees.get("regime_rotation")
+        or donnees.get("postes_travail")
+        or donnees.get("postes_autorises")
+    ):
+        raise ErreurMetier(
+            "Une tâche classée en Étude ne peut pas définir de régime de rotation."
+        )
+
+    donnees_normalisees = dict(donnees)
+    if "regime_rotation" in donnees_normalisees:
+        nouveau_regime = str(donnees_normalisees["regime_rotation"] or "").strip().upper()
+        donnees_normalisees["regime_rotation"] = nouveau_regime
+        if not nouveau_regime:
+            donnees_normalisees.setdefault("postes_travail", [])
+        else:
+            from apps.projets.models.calendrier import POSTES_MODELES_PAR_REGIME
+
+            if (
+                not donnees_normalisees.get("postes_travail")
+                and nouveau_regime in POSTES_MODELES_PAR_REGIME
+            ):
+                donnees_normalisees["postes_travail"] = [
+                    dict(p) for p in POSTES_MODELES_PAR_REGIME[nouveau_regime]
+                ]
+            if "postes_autorises" not in donnees_normalisees and element.postes_autorises:
+                donnees_normalisees["postes_autorises"] = []
 
     for nom in (
         *CHAMPS_MESURE,
@@ -423,14 +455,21 @@ def modifier_element(
         "nature",
         "poids_nul",
         "suivre_au_journal",
+        "regime_rotation",
+        "postes_travail",
         "postes_autorises",
     ):
-        if nom not in donnees:
+        if nom not in donnees_normalisees:
             continue
-        valeur = donnees[nom]
-        if valeur is None and nom in {"mode_execution", "type_bordereau", "unite"}:
+        valeur = donnees_normalisees[nom]
+        if valeur is None and nom in {
+            "mode_execution",
+            "type_bordereau",
+            "unite",
+            "regime_rotation",
+        }:
             valeur = ""
-        elif nom == "postes_autorises":
+        elif nom in {"postes_autorises", "postes_travail"}:
             valeur = list(valeur or [])
         if valeur != getattr(element, nom):
             avant[nom] = _serialisable(getattr(element, nom))
@@ -444,6 +483,16 @@ def modifier_element(
             avant.setdefault("suivre_au_journal", bool(element.suivre_au_journal))
             element.suivre_au_journal = suivre_cible
             champs.append("suivre_au_journal")
+        if nouvelle_nature == NatureElement.ETUDE:
+            for champ_rot, val_vide in (
+                ("regime_rotation", ""),
+                ("postes_travail", []),
+                ("postes_autorises", []),
+            ):
+                if getattr(element, champ_rot) != val_vide:
+                    avant.setdefault(champ_rot, _serialisable(getattr(element, champ_rot)))
+                    setattr(element, champ_rot, val_vide)
+                    champs.append(champ_rot)
     if "titulaire_id" in donnees and donnees["titulaire_id"] != element.titulaire_id:
         avant["titulaire_id"] = _serialisable(element.titulaire_id)
         element.titulaire_id = donnees["titulaire_id"]
@@ -453,11 +502,16 @@ def modifier_element(
         return element
     element.save(update_fields=list(dict.fromkeys(champs)))
     if changement_nature and ids_descendants_nature:
-        Element.objects.filter(pk__in=ids_descendants_nature).update(
-            nature=nouvelle_nature,
-            suivre_au_journal=(nouvelle_nature != NatureElement.ETUDE),
-            modifie_le=timezone.now(),
-        )
+        maj_desc = {
+            "nature": nouvelle_nature,
+            "suivre_au_journal": (nouvelle_nature != NatureElement.ETUDE),
+            "modifie_le": timezone.now(),
+        }
+        if nouvelle_nature == NatureElement.ETUDE:
+            maj_desc["regime_rotation"] = ""
+            maj_desc["postes_travail"] = []
+            maj_desc["postes_autorises"] = []
+        Element.objects.filter(pk__in=ids_descendants_nature).update(**maj_desc)
     if motif or commence or tracer_toujours or changement_nature:
         apres_trace = {k: _serialisable(getattr(element, k)) for k in avant}
         if changement_nature:

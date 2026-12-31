@@ -42,6 +42,7 @@ __all__ = [
     "RegimeRotation",
     "SemaineType",
     "horaires_travail_par_defaut",
+    "normaliser_postes_travail",
     "poste_journal_pour_poste",
 ]
 
@@ -137,6 +138,45 @@ def poste_journal_pour_poste(poste: dict) -> str:
     if fin <= "15:00":
         return "MATIN"
     return "JOURNEE"
+
+
+def normaliser_postes_travail(
+    postes_bruts: list | None,
+    regime_rotation: str = "",
+    *,
+    repli_defaut: bool = True,
+) -> list[dict]:
+    """Normalise une liste de postes de travail (projet ou tâche), avec repli sur le régime."""
+    postes = postes_bruts if isinstance(postes_bruts, list) else []
+    resultat: list[dict] = []
+    for p in postes:
+        if not isinstance(p, dict):
+            continue
+        debut = str(p.get("debut") or HEURE_DEBUT_DEFAUT).strip() or HEURE_DEBUT_DEFAUT
+        fin = str(p.get("fin") or HEURE_FIN_DEFAUT).strip() or HEURE_FIN_DEFAUT
+        chevauche = bool(p.get("chevauche_minuit")) or (fin < debut)
+        entree = {
+            "code": str(p.get("code") or "JOUR").strip().upper(),
+            "libelle": str(p.get("libelle") or "Poste de travail").strip(),
+            "debut": debut,
+            "fin": fin,
+            "chevauche_minuit": chevauche,
+        }
+        entree["poste_journal"] = poste_journal_pour_poste(entree)
+        resultat.append(entree)
+    if resultat:
+        return resultat
+    regime = str(regime_rotation or "").strip().upper()
+    if regime and regime in POSTES_MODELES_PAR_REGIME:
+        return [
+            {**dict(p), "poste_journal": poste_journal_pour_poste(p)}
+            for p in POSTES_MODELES_PAR_REGIME[regime]
+        ]
+    if repli_defaut:
+        defaut = dict(POSTES_DEFAUT_PROJET[0])
+        defaut["poste_journal"] = poste_journal_pour_poste(defaut)
+        return [defaut]
+    return []
 
 
 class RegimeRotation(models.TextChoices):
@@ -368,28 +408,9 @@ class CalendrierProjet(ModeleEntreprise):
         return resultat
 
     def postes_normalises(self) -> list[dict]:
-        postes = self.postes_travail if isinstance(self.postes_travail, list) else []
-        resultat = []
-        for p in postes:
-            if not isinstance(p, dict):
-                continue
-            debut = str(p.get("debut") or HEURE_DEBUT_DEFAUT).strip() or HEURE_DEBUT_DEFAUT
-            fin = str(p.get("fin") or HEURE_FIN_DEFAUT).strip() or HEURE_FIN_DEFAUT
-            chevauche = bool(p.get("chevauche_minuit")) or (fin < debut)
-            entree = {
-                "code": str(p.get("code") or "JOUR").strip().upper(),
-                "libelle": str(p.get("libelle") or "Poste de travail").strip(),
-                "debut": debut,
-                "fin": fin,
-                "chevauche_minuit": chevauche,
-            }
-            entree["poste_journal"] = poste_journal_pour_poste(entree)
-            resultat.append(entree)
-        if not resultat:
-            defaut = dict(POSTES_DEFAUT_PROJET[0])
-            defaut["poste_journal"] = poste_journal_pour_poste(defaut)
-            return [defaut]
-        return resultat
+        return normaliser_postes_travail(
+            self.postes_travail, self.regime_rotation, repli_defaut=True
+        )
 
     def horaires_du_jour(self, jour: date, poste_journal: str | None = None) -> dict[str, object]:
         postes = self.postes_normalises()

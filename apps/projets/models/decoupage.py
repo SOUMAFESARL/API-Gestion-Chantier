@@ -22,6 +22,7 @@ from apps.catalogue.models.referentiel import cle_comparaison
 from apps.core.enums import NatureElement, StatutActivite
 from apps.core.fields import MontantField, PourcentageField, QuantiteField
 from apps.core.models import ModeleEntreprise
+from apps.projets.models.calendrier import RegimeRotation, normaliser_postes_travail
 
 __all__ = [
     "Element",
@@ -330,6 +331,26 @@ class Element(ModeleEntreprise):
             "de chantier ; son avancement se met à jour depuis le découpage."
         ),
     )
+    regime_rotation = models.CharField(
+        _("régime de rotation"),
+        max_length=20,
+        choices=RegimeRotation.choices,
+        blank=True,
+        default="",
+        help_text=_(
+            "Vide : hérite du parent ou du calendrier du chantier. Renseigné : applique ce "
+            "régime de rotation et ses postes de travail à cette case et ses descendants."
+        ),
+    )
+    postes_travail = models.JSONField(
+        _("postes de travail du régime"),
+        default=list,
+        blank=True,
+        help_text=_(
+            "Postes de travail (code, libellé, début, fin) propres au régime de cette case. "
+            "Vide : générés automatiquement depuis le régime choisi ou hérités."
+        ),
+    )
     postes_autorises = models.JSONField(
         _("postes de travail autorisés"),
         default=list,
@@ -450,6 +471,14 @@ class Element(ModeleEntreprise):
         if not self.date_fin_baseline:
             return None
         return self.date_fin_baseline + timedelta(days=self.jours_accordes or 0)
+
+    def postes_travail_normalises(self) -> list[dict]:
+        """Postes de travail normalisés définis directement sur cette case (vide si héritée)."""
+        if not self.regime_rotation and not self.postes_travail:
+            return []
+        return normaliser_postes_travail(
+            self.postes_travail, self.regime_rotation, repli_defaut=False
+        )
 
     @property
     def ancetres_ids(self) -> list[str]:

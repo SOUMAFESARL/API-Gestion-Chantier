@@ -40,6 +40,7 @@ from apps.chantier.services.postes import (
     normaliser_code_poste,
     postes_attendus_pour_perimetre,
     postes_du_projet,
+    tous_postes_du_projet,
 )
 from apps.core.emails import adresse_frontend, envoyer
 from apps.core.enums import ActionAudit
@@ -125,7 +126,7 @@ def journal_de_la_ligne(
     if poste is None:
         return qs.first()
     poste_norm = normaliser_code_poste(poste)
-    postes_proj = postes_du_projet(projet, date_rapport)
+    postes_proj = tous_postes_du_projet(projet, date_rapport)
     candidats = list(qs)
     for j in candidats:
         if normaliser_code_poste(j.rapport.poste) == poste_norm:
@@ -326,20 +327,28 @@ def relancer_rapports_manquants(
         ] or [(None, ())]
 
         for redacteur, chemins in cibles_redacteurs:
-            postes_redacteur = postes_attendus_pour_perimetre(
+            postes_jour = postes_attendus_pour_perimetre(
                 projet, arbre, chemins=chemins, jour=jour, postes=postes_proj
             )
-            for p in postes_redacteur:
+            if respecter_horaire and est_aujourdhui:
+                postes_veille = postes_attendus_pour_perimetre(
+                    projet, arbre, chemins=chemins, jour=veille, postes=postes_proj
+                )
+                cibles_postes = [
+                    (p, jour) for p in postes_jour if not p.get("chevauche_minuit")
+                ] + [
+                    (p, veille) for p in postes_veille if p.get("chevauche_minuit")
+                ]
+            else:
+                cibles_postes = [(p, jour) for p in postes_jour]
+
+            for p, date_cible in cibles_postes:
                 code_p = p["code"]
                 heure_fin_p = str(p.get("fin") or HEURE_RELANCE_DEFAUT).strip()
                 if not _FORMAT_HEURE.match(heure_fin_p):
                     heure_fin_p = HEURE_RELANCE_DEFAUT
-                if respecter_horaire and est_aujourdhui:
-                    if maintenant_hhmm < heure_fin_p:
-                        continue
-                    date_cible = veille if p.get("chevauche_minuit") else jour
-                else:
-                    date_cible = jour
+                if respecter_horaire and est_aujourdhui and maintenant_hhmm < heure_fin_p:
+                    continue
 
                 if not cal.est_ouvre(date_cible):
                     continue

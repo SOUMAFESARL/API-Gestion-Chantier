@@ -1,14 +1,17 @@
-"""Résolution unifiée des postes de travail du chantier (journal, équipes et relances).
+"""Résolution unifiée des postes de travail du chantier (journal, tâches, équipes et relances).
 
 Règles de cohérence (arbitrages rotation & multi-postes) :
-- Chaque poste configuré sur le `CalendrierProjet` conserve son propre code exact
-  (ex. `MATIN`, `APRES_MIDI`, `NUIT`, `CONTINU_JOUR`, `CONTINU_NUIT`, `POSTE_3`), sans
-  limite de tranche horaire et sans fusion silencieuse de deux postes personnalisés.
+- Chaque poste configuré sur le `CalendrierProjet` ou sur une tâche (`Element.regime_rotation`
+  + `Element.postes_travail`) conserve son propre code exact (ex. `MATIN`, `APRES_MIDI`, `NUIT`,
+  `CONTINU_JOUR`, `CONTINU_NUIT`, `POSTE_3`), sans fusion silencieuse de deux postes distincts.
 - Le poste de jour standard (`JOUR`) est normalisé en `JOURNEE` pour rester 100 %
   compatible avec les rapports historiques et le fonctionnement par défaut sans surcharge.
 - Les anciens codes canoniques (`JOURNEE`, `MATIN`, `SOIR`, `NUIT`) restent reconnus et
   reliés automatiquement au poste du chantier lorsqu'il existe une correspondance unique
   (ex. `SOIR` <-> `APRES_MIDI`, `NUIT` <-> `CONTINU_NUIT`).
+- Les postes spécifiques d'une tâche (régime ou restriction) ne sont attendus et relancés au
+  journal que pendant la période d'activité réelle de cette tâche (non clôturée, démarrée ou
+  dans sa fenêtre prévue).
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ __all__ = [
     "LIBELLES_POSTES_DEFAUT",
     "equipe_correspond_au_poste",
     "famille_poste_depuis_code",
+    "feuille_active_au_journal_le",
+    "fusionner_postes_catalogue",
     "infos_poste",
     "memes_postes",
     "normaliser_code_poste",
@@ -37,8 +42,11 @@ __all__ = [
     "poste_est_matin_ou_journee",
     "poste_est_nuit",
     "postes_attendus_pour_perimetre",
+    "postes_des_taches_du_projet",
     "postes_du_projet",
+    "postes_effectifs_element",
     "tache_correspond_au_poste",
+    "tous_postes_du_projet",
 ]
 
 CODE_POSTE_RE = re.compile(r"^[A-Z0-9_-]{1,30}$")
@@ -88,6 +96,55 @@ def famille_poste_depuis_code(code: str | None) -> str:
     return "JOURNEE"
 
 
+def _entrees_depuis_bruts(bruts: list[dict]) -> list[dict]:
+    entrees: list[dict] = []
+    for idx, p in enumerate(bruts):
+        code_brut = str(p.get("code") or "JOUR").strip().upper()
+        code = normaliser_code_poste(code_brut)
+        debut = str(p.get("debut") or HEURE_DEBUT_DEFAUT).strip() or HEURE_DEBUT_DEFAUT
+        fin = str(p.get("fin") or HEURE_FIN_DEFAUT).strip() or HEURE_FIN_DEFAUT
+        chevauche = bool(p.get("chevauche_minuit")) or (fin < debut)
+        famille = p.get("poste_journal") or poste_journal_pour_poste(p)
+        entrees.append(
+            {
+                "code": code,
+                "code_brut": code_brut,
+                "poste_journal": famille,
+                "libelle": str(
+                    p.get("libelle") or LIBELLES_POSTES_DEFAUT.get(famille, code)
+                ).strip(),
+                "debut": debut,
+                "fin": fin,
+                "chevauche_minuit": chevauche,
+                "_idx": idx,
+            }
+        )
+    entrees.sort(key=lambda item: (item["debut"], item["_idx"]))
+    resultat: list[dict] = []
+    for ordre, item in enumerate(entrees):
+        item.pop("_idx", None)
+        item["ordre"] = ordre
+        resultat.append(item)
+    return resultat
+
+
+def fusionner_postes_catalogue(*listes: list[dict] | None) -> list[dict]:
+    """Fusionne plusieurs listes de postes par code normalisé dans l'ordre chronologique."""
+    vus: set[str] = set()
+    fusion: list[dict] = []
+    for liste in listes:
+        for p in liste or []:
+            code = normaliser_code_poste(p.get("code"))
+            if code in vus:
+                continue
+            vus.add(code)
+            fusion.append(dict(p))
+    fusion.sort(key=lambda item: (str(item.get("debut") or HEURE_DEBUT_DEFAUT), item["code"]))
+    for ordre, item in enumerate(fusion):
+        item["ordre"] = ordre
+    return fusion
+
+
 def postes_du_projet(
     projet,
     jour: date | None = None,
@@ -101,36 +158,7 @@ def postes_du_projet(
         ).first()
 
     if cal_proj is not None:
-        bruts = cal_proj.postes_normalises()
-        entrees: list[dict] = []
-        for idx, p in enumerate(bruts):
-            code_brut = str(p.get("code") or "JOUR").strip().upper()
-            code = normaliser_code_poste(code_brut)
-            debut = str(p.get("debut") or HEURE_DEBUT_DEFAUT).strip() or HEURE_DEBUT_DEFAUT
-            fin = str(p.get("fin") or HEURE_FIN_DEFAUT).strip() or HEURE_FIN_DEFAUT
-            chevauche = bool(p.get("chevauche_minuit")) or (fin < debut)
-            famille = p.get("poste_journal") or poste_journal_pour_poste(p)
-            entrees.append(
-                {
-                    "code": code,
-                    "code_brut": code_brut,
-                    "poste_journal": famille,
-                    "libelle": str(
-                        p.get("libelle") or LIBELLES_POSTES_DEFAUT.get(famille, code)
-                    ).strip(),
-                    "debut": debut,
-                    "fin": fin,
-                    "chevauche_minuit": chevauche,
-                    "_idx": idx,
-                }
-            )
-        entrees.sort(key=lambda item: (item["debut"], item["_idx"]))
-        resultat: list[dict] = []
-        for ordre, item in enumerate(entrees):
-            item.pop("_idx", None)
-            item["ordre"] = ordre
-            resultat.append(item)
-        return resultat
+        return _entrees_depuis_bruts(cal_proj.postes_normalises())
 
     from apps.chantier.services.journal import aujourdhui
 
@@ -152,6 +180,59 @@ def postes_du_projet(
     ]
 
 
+def postes_des_taches_du_projet(projet, *, arbre=None) -> list[dict]:
+    """Postes de travail déclarés sur des régimes propres aux tâches actives de `projet`."""
+    if projet is None:
+        return []
+    if arbre is not None:
+        elements = [
+            e
+            for e in arbre.elements
+            if getattr(e, "est_actif", True)
+            and getattr(e, "nature", "TRAVAUX") != "ETUDE"
+            and getattr(e, "regime_rotation", "")
+        ]
+    else:
+        from apps.projets.models import Element
+
+        elements = list(
+            Element.objects.filter(
+                projet=projet,
+                est_actif=True,
+                supprime_le__isnull=True,
+            )
+            .exclude(nature="ETUDE")
+            .exclude(regime_rotation="")
+        )
+    listes = [_entrees_depuis_bruts(e.postes_travail_normalises()) for e in elements]
+    return fusionner_postes_catalogue(*listes)
+
+
+def tous_postes_du_projet(
+    projet,
+    jour: date | None = None,
+    *,
+    cal_proj: CalendrierProjet | None = None,
+    arbre=None,
+) -> list[dict]:
+    """Union des postes du calendrier du chantier et des postes définis sur ses tâches actives."""
+    return fusionner_postes_catalogue(
+        postes_du_projet(projet, jour, cal_proj=cal_proj),
+        postes_des_taches_du_projet(projet, arbre=arbre),
+    )
+
+
+def _chercher_poste_dans_liste(liste: list[dict], code_norm: str) -> dict | None:
+    for item in liste:
+        if item["code"] == code_norm or item.get("code_brut") == code_norm:
+            return item
+    if code_norm in FAMILLES_POSTES:
+        candidats = [item for item in liste if item.get("poste_journal") == code_norm]
+        if len(candidats) == 1:
+            return candidats[0]
+    return None
+
+
 def infos_poste(
     projet,
     poste: str | None,
@@ -160,21 +241,23 @@ def infos_poste(
     postes: list[dict] | None = None,
 ) -> dict:
     """Résout les métadonnées d'un poste (`code`, `poste_journal`, `libelle`, horaires, ordre)."""
-    liste = postes if postes is not None else postes_du_projet(projet, jour)
     code_norm = normaliser_code_poste(poste)
 
-    # 1) Correspondance exacte sur le code normalisé ou brut.
-    for item in liste:
-        if item["code"] == code_norm or item.get("code_brut") == code_norm:
-            return item
+    if postes is not None:
+        trouve = _chercher_poste_dans_liste(postes, code_norm)
+        if trouve is not None:
+            return trouve
+    else:
+        liste_proj = postes_du_projet(projet, jour)
+        trouve = _chercher_poste_dans_liste(liste_proj, code_norm)
+        if trouve is not None:
+            return trouve
+        liste_taches = postes_des_taches_du_projet(projet)
+        trouve = _chercher_poste_dans_liste(liste_taches, code_norm)
+        if trouve is not None:
+            return trouve
 
-    # 2) Correspondance unique par famille pour les codes historiques (ex. SOIR <-> APRES_MIDI).
-    if code_norm in FAMILLES_POSTES:
-        candidats = [item for item in liste if item.get("poste_journal") == code_norm]
-        if len(candidats) == 1:
-            return candidats[0]
-
-    # 3) Repli autonome (ex. poste NUIT ad-hoc sur un projet standard ou ancien poste supprimé).
+    # Repli autonome (ex. poste NUIT ad-hoc sur un projet standard ou ancien poste supprimé).
     famille = famille_poste_depuis_code(code_norm)
     debut, fin, chevauche = HORAIRES_FAMILLE_DEFAUT.get(
         famille, (HEURE_DEBUT_DEFAUT, HEURE_FIN_DEFAUT, False)
@@ -205,7 +288,7 @@ def memes_postes(
     norm_b = normaliser_code_poste(poste_b)
     if norm_a == norm_b:
         return True
-    liste = postes if postes is not None else postes_du_projet(projet, jour)
+    liste = postes if postes is not None else tous_postes_du_projet(projet, jour)
     info_a = infos_poste(projet, norm_a, jour, postes=liste)
     info_b = infos_poste(projet, norm_b, jour, postes=liste)
     return info_a["code"] == info_b["code"]
@@ -275,6 +358,44 @@ def equipe_correspond_au_poste(
     )
 
 
+def postes_effectifs_element(
+    projet,
+    element,
+    arbre,
+    jour: date | None = None,
+    *,
+    postes_projet: list[dict] | None = None,
+) -> list[dict]:
+    """Postes de travail effectifs d'un élément (régime propre/hérité + restriction éventuelle)."""
+    postes_proj = (
+        list(postes_projet) if postes_projet is not None else postes_du_projet(projet, jour)
+    )
+    porteur_regime = arbre.regime_rotation_porteur(element)
+    base = (
+        _entrees_depuis_bruts(porteur_regime.postes_travail_normalises())
+        if porteur_regime is not None
+        else postes_proj
+    )
+    if not base:
+        base = postes_proj
+
+    autorises = arbre.postes_autorises_effectifs(element)
+    if not autorises:
+        return base
+
+    resultat: list[dict] = []
+    vus: set[str] = set()
+    for code in autorises:
+        info = infos_poste(projet, code, jour, postes=base)
+        if info["code"] not in vus:
+            vus.add(info["code"])
+            resultat.append(dict(info))
+    resultat.sort(key=lambda p: (str(p.get("debut") or HEURE_DEBUT_DEFAUT), p["code"]))
+    for ordre, p in enumerate(resultat):
+        p["ordre"] = ordre
+    return resultat or base
+
+
 def tache_correspond_au_poste(
     projet,
     element,
@@ -284,15 +405,71 @@ def tache_correspond_au_poste(
     *,
     postes: list[dict] | None = None,
 ) -> tuple[bool, list[str]]:
-    """Indique si `element` est actif sur `poste`, et rend ses postes autorisés effectifs."""
-    autorises = arbre.postes_autorises_effectifs(element)
-    if not autorises or not poste:
-        return True, autorises
-    liste = postes if postes is not None else postes_du_projet(projet, jour)
-    correspond = any(
-        memes_postes(projet, code, poste, jour, postes=liste) for code in autorises
+    """Indique si `element` est actif sur `poste`, et rend ses codes de postes déclarés."""
+    postes_proj = list(postes) if postes is not None else postes_du_projet(projet, jour)
+    postes_elem = postes_effectifs_element(
+        projet, element, arbre, jour, postes_projet=postes_proj
     )
-    return correspond, autorises
+    codes_eff = [p["code"] for p in postes_elem]
+    a_surcharge = (
+        arbre.regime_rotation_porteur(element) is not None
+        or bool(arbre.postes_autorises_effectifs(element))
+    )
+    codes_declares = codes_eff if a_surcharge else []
+    if not poste:
+        return True, codes_declares
+    catalogue = fusionner_postes_catalogue(postes_proj, postes_elem)
+    correspond = any(
+        memes_postes(projet, code, poste, jour, postes=catalogue) for code in codes_eff
+    )
+    return correspond, codes_declares
+
+
+def feuille_active_au_journal_le(feuille, arbre, jour: date | None) -> bool:
+    """Vrai si `feuille` est active au journal à la date `jour` (période + clôture).
+
+    - Exclut les études, tâches désactivées, hors journal et suspendues.
+    - Une tâche clôturée reste active jusqu'à sa date de fin réelle / clôture incluse
+      (pour préserver l'historique), puis n'active plus ses postes dès le lendemain.
+    - Avant sa date de début (prévue ou réelle), la tâche n'active pas ses postes.
+    - Après sa date de fin prévue, une tâche non clôturée reste active uniquement si elle
+      est déjà commencée (travaux en retard encore en cours sur le terrain).
+    """
+    if not getattr(feuille, "est_actif", True):
+        return False
+    if getattr(feuille, "nature", "TRAVAUX") == "ETUDE":
+        return False
+    if not all(
+        getattr(c, "suivre_au_journal", True) for c in (feuille, *arbre.ancetres(feuille))
+    ):
+        return False
+    if arbre.suspendu(feuille):
+        return False
+    if jour is None:
+        return not getattr(feuille, "cloture", False)
+
+    if getattr(feuille, "cloture", False):
+        fin_cloture = getattr(feuille, "date_fin_reelle", None)
+        if fin_cloture is None:
+            cloture_le = getattr(feuille, "cloture_le", None)
+            if cloture_le is not None:
+                fin_cloture = cloture_le.date() if hasattr(cloture_le, "date") else cloture_le
+        if fin_cloture is None or jour > fin_cloture:
+            return False
+
+    debut_prev = getattr(feuille, "date_debut_prevue", None)
+    fin_prev = getattr(feuille, "date_fin_prevue", None)
+    debut_reel = getattr(feuille, "date_debut_reelle", None)
+
+    if debut_reel is not None and debut_prev is not None:
+        debut_effectif = min(debut_reel, debut_prev)
+    else:
+        debut_effectif = debut_reel or debut_prev
+
+    if debut_effectif is not None and jour < debut_effectif:
+        return False
+
+    return not (fin_prev is not None and jour > fin_prev and not arbre.commence(feuille))
 
 
 def postes_attendus_pour_perimetre(
@@ -303,15 +480,14 @@ def postes_attendus_pour_perimetre(
     *,
     postes: list[dict] | None = None,
 ) -> list[dict]:
-    """Postes réellement actifs pour les tâches suivies au journal sur `chemins`.
+    """Postes réellement actifs pour les tâches suivies au journal sur `chemins` à la date `jour`.
 
-    - Si aucune feuille suivie n'existe encore (ou au moins une feuille hérite de tout le
-      chantier sans restriction), tous les postes configurés du chantier sont inclus.
-    - Si toutes les feuilles du périmètre portent une restriction explicite (ex. un lot
-      « Second œuvre » en `["JOURNEE"]` sur un chantier `3X8`), seuls leurs postes sont
-      attendus et relancés.
-    - Un poste explicitement demandé par un lot hors configuration globale (ex. `JOURNEE` sur
-      un chantier `3X8` ou `NUIT` sur un chantier standard) est résolu via `infos_poste`.
+    - Seules les feuilles actives au journal à la date `jour` (non clôturées et dans leur
+      période d'exécution) déterminent les postes attendus et relancés.
+    - Une tâche qui surcharge son régime de rotation (ex. `3X8` sur un chantier `STANDARD`)
+      injecte ses postes pendant sa période active, puis laisse le périmètre revenir au
+      calendrier normal dès sa clôture ou hors période.
+    - Si aucune feuille n'est active ce jour-là sur le périmètre, repli sur les postes du chantier.
     """
     postes_proj = list(postes) if postes is not None else postes_du_projet(projet, jour)
     if arbre is None:
@@ -320,52 +496,15 @@ def postes_attendus_pour_perimetre(
     feuilles = [
         f
         for f in arbre.feuilles(actives=True)
-        if getattr(f, "nature", "TRAVAUX") != "ETUDE"
-        and all(getattr(c, "suivre_au_journal", True) for c in (f, *arbre.ancetres(f)))
-        and not arbre.suspendu(f)
+        if feuille_active_au_journal_le(f, arbre, jour)
         and (not chemins or any(f.chemin.startswith(c) for c in chemins))
     ]
     if not feuilles:
         return postes_proj
 
-    herite_projet = False
-    codes_explicites: list[str] = []
-    vus_codes: set[str] = set()
-    for f in feuilles:
-        autorises = arbre.postes_autorises_effectifs(f)
-        if not autorises:
-            herite_projet = True
-        else:
-            for code in autorises:
-                if code not in vus_codes:
-                    vus_codes.add(code)
-                    codes_explicites.append(code)
-
-    resultat: list[dict] = []
-    if herite_projet:
-        resultat.extend(postes_proj)
-    else:
-        for p in postes_proj:
-            if any(
-                memes_postes(projet, c, p["code"], jour, postes=postes_proj)
-                for c in codes_explicites
-            ):
-                resultat.append(p)
-
-    for code in codes_explicites:
-        if any(
-            memes_postes(projet, code, existant["code"], jour, postes=postes_proj)
-            for existant in resultat
-        ):
-            continue
-        resultat.append(infos_poste(projet, code, jour, postes=postes_proj))
-
-    if not resultat:
-        return postes_proj
-    resultat.sort(
-        key=lambda p: (
-            ordre_poste(projet, p["code"], jour, postes=postes_proj),
-            p["code"],
-        )
-    )
-    return resultat
+    listes = [
+        postes_effectifs_element(projet, f, arbre, jour, postes_projet=postes_proj)
+        for f in feuilles
+    ]
+    resultat = fusionner_postes_catalogue(*listes)
+    return resultat or postes_proj

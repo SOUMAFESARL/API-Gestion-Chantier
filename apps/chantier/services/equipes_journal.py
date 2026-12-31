@@ -24,7 +24,7 @@ from apps.chantier.services.postes import (
     normaliser_code_poste,
     poste_est_matin_ou_journee,
     poste_est_nuit,
-    postes_du_projet,
+    tous_postes_du_projet,
 )
 from apps.core.droits import est_dg
 from apps.core.enums import ModeExecution
@@ -237,7 +237,7 @@ def detecter_conflits_equipes(
       rotation.
     """
     poste_norm = normaliser_code_poste(poste)
-    postes_courants = postes_du_projet(projet, jour)
+    postes_courants = tous_postes_du_projet(projet, jour)
     info_poste_courant = infos_poste(projet, poste_norm, jour, postes=postes_courants)
 
     par_personne: dict[str, list[str]] = {}
@@ -334,7 +334,7 @@ def detecter_conflits_equipes(
     def _postes_pour(proj, d: date) -> list[dict]:
         cle_p = (str(proj.pk), d)
         if cle_p not in postes_cache:
-            postes_cache[cle_p] = postes_du_projet(proj, d)
+            postes_cache[cle_p] = tous_postes_du_projet(proj, d)
         return postes_cache[cle_p]
 
     for autre in qs:

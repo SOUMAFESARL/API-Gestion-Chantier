@@ -11,7 +11,10 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.core.enums import NatureElement, TypeBordereau, UniteMesure
+from apps.core.exceptions import ErreurMetier
 from apps.projets.models import ModeMesure, TypeDependance
+from apps.projets.models.calendrier import POSTES_MODELES_PAR_REGIME, RegimeRotation
+from apps.projets.serializers.calendrier import PosteTravailSerializer
 from apps.projets.serializers.execution import ModeExecutionField
 
 __all__ = [
@@ -63,6 +66,60 @@ def _normaliser_postes_autorises(valeur):
             vus.add(code)
             resultat.append(code)
     return resultat
+
+
+CHOIX_REGIME_ELEMENT = [("", _("Hériter du parent ou du chantier")), *RegimeRotation.choices]
+
+
+def _valider_rotation_element(attrs: dict) -> dict:
+    """Valide et complète le couple `(regime_rotation, postes_travail)` d'un élément."""
+    a_regime = "regime_rotation" in attrs
+    a_postes = "postes_travail" in attrs
+    if not a_regime and not a_postes:
+        return attrs
+
+    regime = str(attrs.get("regime_rotation") or "").strip().upper() if a_regime else None
+    postes = attrs.get("postes_travail") if a_postes else None
+
+    if postes is not None:
+        codes_vus: set[str] = set()
+        for p in postes:
+            code = str(p.get("code") or "").strip().upper()
+            if code in codes_vus:
+                raise ErreurMetier(
+                    _("Deux postes de travail ne peuvent pas porter le même code.")
+                )
+            codes_vus.add(code)
+
+    if a_regime:
+        attrs["regime_rotation"] = regime or ""
+        if not regime:
+            if postes:
+                raise serializers.ValidationError(
+                    {
+                        "regime_rotation": _(
+                            "Choisissez un régime de rotation pour définir des postes propres."
+                        )
+                    }
+                )
+            attrs["postes_travail"] = []
+            return attrs
+        if postes:
+            return attrs
+        if regime in POSTES_MODELES_PAR_REGIME:
+            attrs["postes_travail"] = [dict(p) for p in POSTES_MODELES_PAR_REGIME[regime]]
+            return attrs
+        raise serializers.ValidationError(
+            {
+                "postes_travail": _(
+                    "Définissez au moins un poste de travail pour un régime personnalisé."
+                )
+            }
+        )
+
+    if postes:
+        attrs["regime_rotation"] = RegimeRotation.PERSONNALISE
+    return attrs
 
 
 class ReferenceSerializer(serializers.Serializer):
@@ -205,6 +262,10 @@ class ElementCreationSerializer(serializers.Serializer):
     )
     poids_nul = serializers.BooleanField(required=False, default=False)
     suivre_au_journal = serializers.BooleanField(required=False, allow_null=True)
+    regime_rotation = serializers.ChoiceField(
+        choices=CHOIX_REGIME_ELEMENT, required=False, allow_blank=True, allow_null=True
+    )
+    postes_travail = PosteTravailSerializer(many=True, required=False, allow_empty=True)
     postes_autorises = serializers.ListField(
         child=serializers.CharField(max_length=30),
         required=False,
@@ -238,7 +299,7 @@ class ElementCreationSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"date_fin_prevue": "La date de fin ne peut pas précéder la date de début."}
             )
-        return attrs
+        return _valider_rotation_element(attrs)
 
 
 class ElementModificationSerializer(serializers.Serializer):
@@ -247,6 +308,10 @@ class ElementModificationSerializer(serializers.Serializer):
     nature = serializers.ChoiceField(choices=NatureElement.choices, required=False)
     poids_nul = serializers.BooleanField(required=False)
     suivre_au_journal = serializers.BooleanField(required=False)
+    regime_rotation = serializers.ChoiceField(
+        choices=CHOIX_REGIME_ELEMENT, required=False, allow_blank=True, allow_null=True
+    )
+    postes_travail = PosteTravailSerializer(many=True, required=False, allow_empty=True)
     postes_autorises = serializers.ListField(
         child=serializers.CharField(max_length=30),
         required=False,
@@ -270,6 +335,9 @@ class ElementModificationSerializer(serializers.Serializer):
 
     def validate_postes_autorises(self, value):
         return _normaliser_postes_autorises(value)
+
+    def validate(self, attrs):
+        return _valider_rotation_element(attrs)
 
 
 class PlanificationSerializer(serializers.Serializer):

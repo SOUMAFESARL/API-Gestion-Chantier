@@ -87,6 +87,12 @@ REGISTRE: dict[str, DefPermission] = {
             2,
             "Attribuer un poids nul à des éléments du découpage",
         ),
+        DefPermission(
+            "projets.gerer_rotation_taches",
+            "projets",
+            2,
+            "Définir le régime de rotation et les postes de travail d'une tâche",
+        ),
         DefPermission("chantier.lire", "chantier", 1, "Consulter les rapports"),
         DefPermission("chantier.rediger", "chantier", 2, "Rédiger et soumettre un rapport"),
         DefPermission("chantier.valider", "chantier", 3, "Valider / rejeter un rapport"),

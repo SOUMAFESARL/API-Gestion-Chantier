@@ -70,6 +70,7 @@ from apps.chantier.services.postes import (
     normaliser_code_poste,
     postes_attendus_pour_perimetre,
     postes_du_projet,
+    tous_postes_du_projet,
 )
 from apps.chantier.services.relance import ETAPE_EXTERNE, horaires_relance_jour
 from apps.core.droits import est_dg
@@ -165,15 +166,20 @@ class JournalRapportsView(APIView):
             postes_proj = postes_du_projet(projet, jour_cible, cal_proj=cal_proj)
             titulaire_user = titulaire_de(projet, request.user, REDIGER)
             chemins_user = titulaire_user.chemins if titulaire_user else ()
+            arbre_projet = charger_arbre(projet)
             postes_travail = postes_attendus_pour_perimetre(
                 projet,
-                charger_arbre(projet),
+                arbre_projet,
                 chemins=chemins_user,
                 jour=jour_cible,
                 postes=postes_proj,
             )
+            postes_catalogue = tous_postes_du_projet(
+                projet, jour_cible, cal_proj=cal_proj, arbre=arbre_projet
+            )
         else:
             projet = None
+            postes_catalogue = None
             jours = jours_saisissables_ouvres()
             est_ouvre = est_jour_ouvre_entreprise(jour_cible)
         resultats = []
@@ -183,7 +189,7 @@ class JournalRapportsView(APIView):
                 projet or j.rapport.projet,
                 code_p,
                 j.rapport.date_rapport,
-                postes=postes_travail if projet is not None else None,
+                postes=postes_catalogue if projet is not None else None,
             )
             resultats.append(
                 {

@@ -155,6 +155,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.referentiels_ajouter",
             "projets.alertes_configurer",
             "projets.poids_nul_gerer",
+            "projets.gerer_rotation_taches",
         ),
         "chantier": (
             "chantier.lire",
@@ -389,6 +390,7 @@ PERMISSIONS_DEFAUT_ROLES: dict[str, dict[str, tuple[str, ...]]] = {
             "projets.alertes_traiter",
             "projets.avenants_gerer",
             "projets.poids_nul_gerer",
+            "projets.gerer_rotation_taches",
         ),
         # Le chef de projet approuve ; il n'écrit plus le journal (30/10/2026).
         "chantier": (

@@ -115,6 +115,7 @@ def representer_case(
     titulaire_effectif = arbre.titulaire(element)
     titulaire_direct = element.titulaire if element.titulaire_id else None
     porteur, liste_equipes = effectives.get(element.pk, (None, []))
+    porteur_regime = arbre.regime_rotation_porteur(element)
     porteur_postes = arbre.postes_autorises_porteur(element)
     postes_directs = [
         ("JOURNEE" if str(c).strip().upper() == "JOUR" else str(c).strip().upper())
@@ -134,6 +135,15 @@ def representer_case(
             )
             and element.nature != "ETUDE"
         ),
+        "regime_rotation": str(getattr(element, "regime_rotation", "") or ""),
+        "regime_rotation_effectif": arbre.regime_rotation_effectif(element),
+        "regime_rotation_herite_de": (
+            str(porteur_regime.pk)
+            if porteur_regime is not None and porteur_regime.pk != element.pk
+            else None
+        ),
+        "postes_travail": element.postes_travail_normalises(),
+        "postes_travail_effectifs": arbre.postes_travail_effectifs(element),
         "postes_autorises": postes_directs,
         "postes_autorises_effectifs": arbre.postes_autorises_effectifs(element),
         "postes_autorises_herites_de": (

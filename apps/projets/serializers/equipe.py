@@ -245,12 +245,12 @@ class EquipeSerializer(serializers.ModelSerializer):
         code = self.get_poste_travail(obj)
         if not code:
             return ""
-        from apps.chantier.services.postes import infos_poste, postes_du_projet
+        from apps.chantier.services.postes import infos_poste, tous_postes_du_projet
 
         cache_postes = self.context.setdefault("_postes_par_projet", {})
         pid = obj.projet_id
         if pid not in cache_postes:
-            cache_postes[pid] = postes_du_projet(obj.projet)
+            cache_postes[pid] = tous_postes_du_projet(obj.projet)
         return str(infos_poste(obj.projet, code, postes=cache_postes[pid]).get("libelle") or code)
 
     @extend_schema_field(serializers.BooleanField())

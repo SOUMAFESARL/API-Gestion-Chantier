@@ -38,6 +38,7 @@ from apps.chantier.services.journal import (
 )
 from apps.chantier.services.postes import (
     equipe_correspond_au_poste,
+    fusionner_postes_catalogue,
     infos_poste,
     memes_postes,
     normaliser_code_poste,
@@ -45,6 +46,7 @@ from apps.chantier.services.postes import (
     postes_attendus_pour_perimetre,
     postes_du_projet,
     tache_correspond_au_poste,
+    tous_postes_du_projet,
 )
 from apps.core.droits import est_dg
 from apps.core.enums import ModeExecution, StatutActivite, StatutBlocage
@@ -359,8 +361,12 @@ def contexte_projet(
             corresp_poste, autorises = tache_correspond_au_poste(
                 projet, activite, cases.arbre, poste, jour, postes=postes_proj
             )
+            postes_elem = fusionner_postes_catalogue(
+                postes_proj,
+                tous_postes_du_projet(projet, jour, arbre=cases.arbre),
+            )
             libelles_postes = [
-                infos_poste(projet, c, jour, postes=postes_proj)["libelle"] for c in autorises
+                infos_poste(projet, c, jour, postes=postes_elem)["libelle"] for c in autorises
             ]
             charges_activites.append(
                 {
@@ -571,7 +577,11 @@ def preparation(
             else (postes_travail[0]["code"] if postes_travail else "JOURNEE")
         )
 
-    info_poste_courant = infos_poste(projet, poste_code, jour, postes=postes_proj)
+    postes_catalogue = fusionner_postes_catalogue(
+        postes_travail,
+        tous_postes_du_projet(projet, jour, cal_proj=cal_proj, arbre=arbre),
+    )
+    info_poste_courant = infos_poste(projet, poste_code, jour, postes=postes_catalogue)
     horaires_defaut = {
         "heure_debut": info_poste_courant["debut"],
         "heure_fin": info_poste_courant["fin"],
@@ -671,10 +681,10 @@ def preparation(
             poste_rot_brut = str(rot.poste_travail or "").strip()
             eq["en_jour_off"] = not rot.est_en_poste(jour)
             eq["correspond_au_poste"] = equipe_correspond_au_poste(
-                rot, poste_code, projet, jour, postes=postes_proj
+                rot, poste_code, projet, jour, postes=postes_catalogue
             )
             if poste_rot_brut:
-                info_rot = infos_poste(projet, poste_rot_brut, jour, postes=postes_proj)
+                info_rot = infos_poste(projet, poste_rot_brut, jour, postes=postes_catalogue)
                 eq["poste_travail"] = normaliser_code_poste(poste_rot_brut)
                 eq["poste_travail_libelle"] = info_rot["libelle"]
             else:
@@ -1453,23 +1463,24 @@ def journal_periode(request, debut, fin, *, projet_id=None, brouillons_visibles=
                 for t in tous_titulaires
                 if t.utilisateur.pk == request.user.pk
             ]
-        postes_par_chemins: dict[tuple, list[dict]] = {}
+        postes_par_chemins_jour: dict[tuple, list[dict]] = {}
         premier = max(debut, premier_jour_rapport(projet))
         dernier = min(fin, aujourdhui(), projet.date_fin_reelle or fin)
         for offset in range(max(0, (dernier - premier).days + 1)):
             jour = premier + timedelta(days=offset)
             jour_ouvre = cal_proj.est_ouvre(jour)
             for redacteur, chemins, contexte in attendus:
-                cle_chemins = tuple(chemins or ())
-                if cle_chemins not in postes_par_chemins:
-                    postes_par_chemins[cle_chemins] = postes_attendus_pour_perimetre(
+                cle_chemins = (tuple(chemins or ()), jour)
+                if cle_chemins not in postes_par_chemins_jour:
+                    postes_par_chemins_jour[cle_chemins] = postes_attendus_pour_perimetre(
                         projet,
                         arbres_cache[projet.id],
                         chemins=chemins,
-                        jour=fin,
+                        jour=jour,
                         postes=postes_proj,
                     )
-                postes_attendus = postes_par_chemins[cle_chemins]
+                postes_attendus = postes_par_chemins_jour[cle_chemins]
+                postes_comparaison = fusionner_postes_catalogue(postes_attendus, postes_proj)
                 cle_base = (projet.id, redacteur.pk if redacteur else None, jour)
                 journaux_jour = par_jour_redacteur.pop(cle_base, [])
                 if not jour_ouvre and not journaux_jour:
@@ -1486,7 +1497,9 @@ def journal_periode(request, debut, fin, *, projet_id=None, brouillons_visibles=
                         j
                         for j in visibles_jour
                         if j.pk not in consommes
-                        and memes_postes(projet, j.rapport.poste, code_p, jour, postes=postes_proj)
+                        and memes_postes(
+                            projet, j.rapport.poste, code_p, jour, postes=postes_comparaison
+                        )
                     ]
                     cle_relance = (projet.id, redacteur.pk if redacteur else None, jour, code_p)
                     if correspondants:

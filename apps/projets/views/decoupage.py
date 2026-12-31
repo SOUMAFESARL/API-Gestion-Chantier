@@ -854,6 +854,7 @@ class ProjetNiveauxInsererView(APIView):
 # Cases de l'arbre
 # --------------------------------------------------------------------------
 CHAMPS_CHIFFRER = {"mode_mesure", "unite", "quantite_prevue", "montant", "enveloppe"}
+CHAMPS_ROTATION = {"regime_rotation", "postes_travail", "postes_autorises"}
 
 
 class ProjetElementsView(APIView):
@@ -875,6 +876,18 @@ class ProjetElementsView(APIView):
         exiger(request.user, "projets.decouper", projet, parent, request=request)
         if valides.get("poids_nul"):
             exiger(request.user, "projets.poids_nul_gerer", projet, parent, request=request)
+        if (
+            valides.get("regime_rotation")
+            or valides.get("postes_travail")
+            or valides.get("postes_autorises")
+        ):
+            exiger(
+                request.user,
+                "projets.gerer_rotation_taches",
+                projet,
+                parent,
+                request=request,
+            )
         if CHAMPS_CHIFFRER & set(valides):
             exiger(request.user, "projets.chiffrer", projet, parent, request=request)
         if {"date_debut_prevue", "date_fin_prevue"} & set(valides):
@@ -925,10 +938,34 @@ class ElementDetailView(APIView):
         donnees.is_valid(raise_exception=True)
         valides = dict(donnees.validated_data)
         motif = valides.pop("motif", "")
-        if set(valides) - CHAMPS_CHIFFRER - {"poids_nul"}:
+        if set(valides) - CHAMPS_CHIFFRER - {"poids_nul"} - CHAMPS_ROTATION:
             exiger(request.user, "projets.decouper", element.projet, element, request=request)
         if "poids_nul" in valides and bool(valides["poids_nul"]) != bool(element.poids_nul):
             exiger(request.user, "projets.poids_nul_gerer", element.projet, element, request=request)
+        if CHAMPS_ROTATION & set(valides):
+            rotation_modifiee = (
+                (
+                    "regime_rotation" in valides
+                    and str(valides["regime_rotation"] or "") != str(element.regime_rotation or "")
+                )
+                or (
+                    "postes_travail" in valides
+                    and list(valides["postes_travail"] or []) != list(element.postes_travail or [])
+                )
+                or (
+                    "postes_autorises" in valides
+                    and list(valides["postes_autorises"] or [])
+                    != list(element.postes_autorises or [])
+                )
+            )
+            if rotation_modifiee:
+                exiger(
+                    request.user,
+                    "projets.gerer_rotation_taches",
+                    element.projet,
+                    element,
+                    request=request,
+                )
         if CHAMPS_CHIFFRER & set(valides):
             exiger(request.user, "projets.chiffrer", element.projet, element, request=request)
         element = gestes.modifier_element(

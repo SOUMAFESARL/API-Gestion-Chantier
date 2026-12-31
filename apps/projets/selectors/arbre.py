@@ -108,12 +108,33 @@ class Arbre:
                 return case.titulaire
         return None
 
+    def regime_rotation_porteur(self, element):
+        """La case (ou plus proche ancêtre) qui définit explicitement un régime de rotation."""
+        for case in [element, *reversed(self.ancetres(element))]:
+            if getattr(case, "regime_rotation", ""):
+                return case
+        return None
+
+    def regime_rotation_effectif(self, element) -> str:
+        """Régime de rotation effectif de `element` (vide = hérite du calendrier du chantier)."""
+        porteur = self.regime_rotation_porteur(element)
+        return str(porteur.regime_rotation) if porteur is not None else ""
+
+    def postes_travail_effectifs(self, element) -> list[dict]:
+        """Postes de travail du régime effectif de `element` (vide = hérite du chantier)."""
+        porteur = self.regime_rotation_porteur(element)
+        if porteur is None:
+            return []
+        return porteur.postes_travail_normalises()
+
     def postes_autorises_porteur(self, element):
-        """La case (ou plus proche ancêtre) qui définit explicitement des postes autorisés."""
+        """Case (ou plus proche ancêtre) restreignant les postes avant tout changement de régime."""
         for case in [element, *reversed(self.ancetres(element))]:
             val = getattr(case, "postes_autorises", None) or []
             if isinstance(val, list) and len(val) > 0:
                 return case
+            if getattr(case, "regime_rotation", ""):
+                return None
         return None
 
     def postes_autorises_effectifs(self, element) -> list[str]:

@@ -52,6 +52,7 @@ from apps.chantier.services.postes import (
     ordre_poste,
     poste_est_nuit,
     postes_du_projet,
+    tous_postes_du_projet,
 )
 from apps.core.enums import ActionAudit, SeveriteBlocage, StatutRapport
 from apps.core.exceptions import ErreurMetier, RapportDejaExistant, RapportNonModifiable
@@ -802,7 +803,7 @@ def _pourcentages_acquis_veille(
         if pct is not None:
             acquis[str(elem_id)] = float(pct)
 
-    postes_proj = postes_du_projet(projet, jour)
+    postes_proj = tous_postes_du_projet(projet, jour)
     rang_courant = ordre_poste(projet, poste, jour, postes=postes_proj) if poste else None
 
     qs = JournalChantier.objects.filter(
@@ -1315,7 +1316,7 @@ def creer_journal(*, projet, utilisateur, jour, data):
     )
     poste = normaliser_code_poste(saisie["poste"])
     saisie["poste"] = poste
-    postes_proj = postes_du_projet(projet, jour)
+    postes_proj = tous_postes_du_projet(projet, jour)
     postes_existants = RapportJournalier.objects.filter(
         projet=projet, auteur=utilisateur, date_rapport=jour
     ).values_list("poste", flat=True)

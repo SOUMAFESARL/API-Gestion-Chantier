@@ -238,6 +238,7 @@ class ExceptionLocaleSerializer(serializers.Serializer):
 
 class CalendrierProjetSerializer(serializers.ModelSerializer):
     postes_travail = serializers.SerializerMethodField()
+    postes_disponibles = serializers.SerializerMethodField()
 
     class Meta:
         model = CalendrierProjet
@@ -252,11 +253,20 @@ class CalendrierProjetSerializer(serializers.ModelSerializer):
             "dimanche",
             "regime_rotation",
             "postes_travail",
+            "postes_disponibles",
             "exceptions_locales",
         ]
 
     def get_postes_travail(self, obj: CalendrierProjet) -> list[dict]:
         return obj.postes_normalises()
+
+    def get_postes_disponibles(self, obj: CalendrierProjet) -> list[dict]:
+        """Union des postes du chantier et des postes spécifiques définis sur les tâches actives."""
+        if not getattr(obj, "projet_id", None):
+            return obj.postes_normalises()
+        from apps.chantier.services.postes import tous_postes_du_projet
+
+        return tous_postes_du_projet(obj.projet, cal_proj=obj)
 
 
 class CalendrierProjetUpdateSerializer(serializers.Serializer):
